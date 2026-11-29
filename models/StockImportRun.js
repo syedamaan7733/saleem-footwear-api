@@ -1,0 +1,73 @@
+const mongoose = require("mongoose");
+
+/**
+ * Schema for a single stock value snapshot (before/after a change)
+ */
+const stockSnapshotSchema = new mongoose.Schema({
+  inStock: {
+    type: Boolean,
+  },
+  qty: {
+    type: Number,
+  },
+  _id: false,
+});
+
+/**
+ * Schema for a single per-colour change applied during an import run
+ */
+const stockChangeSchema = new mongoose.Schema({
+  productId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "Product",
+  },
+  article: {
+    type: String,
+  },
+  color: {
+    type: String,
+  },
+  before: stockSnapshotSchema,
+  after: stockSnapshotSchema,
+  reason: {
+    type: String,
+    enum: ["row", "sweep"],
+  },
+  _id: false,
+});
+
+/**
+ * StockImportRun Schema
+ * Records a single closing-stock import run from the MARG ERP spreadsheet
+ */
+const stockImportRunSchema = new mongoose.Schema({
+  fileName: {
+    type: String,
+  },
+  reportDate: {
+    type: Date,
+  },
+  appliedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+  },
+  appliedAt: {
+    type: Date,
+    default: Date.now,
+  },
+  counts: {
+    rows: Number,
+    matched: Number,
+    unmatchedArticles: Number,
+    unresolvedColors: Number,
+    swept: Number,
+  },
+  changes: {
+    type: [stockChangeSchema],
+  },
+  warnings: {
+    type: [String],
+  },
+});
+
+module.exports = mongoose.model("StockImportRun", stockImportRunSchema);

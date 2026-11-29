@@ -16,6 +16,22 @@ const setSchema = new mongoose.Schema({
 });
 
 /**
+ * Schema for tracking stock availability per size within a color
+ */
+const sizeStockSchema = new mongoose.Schema({
+  size: {
+    type: String,
+  },
+  qty: {
+    type: Number,
+  },
+  inStock: {
+    type: Boolean,
+  },
+  _id: false,
+});
+
+/**
  * Schema for tracking stock availability per color
  */
 const colorStockSchema = new mongoose.Schema({
@@ -26,6 +42,13 @@ const colorStockSchema = new mongoose.Schema({
   inStock: {
     type: Boolean,
     default: true,
+  },
+  qty: {
+    type: Number,
+    default: 0,
+  },
+  sizes: {
+    type: [sizeStockSchema],
   },
   _id: false,
 });
@@ -124,17 +147,25 @@ productSchema.pre("save", function (next) {
   // Extract color names from the colors Map
   const colorKeys = Array.from(this.colors.keys());
   
-  // Create a map of existing stock statuses to preserve them
+  // Create a map of existing stock entries to preserve them
   const existingStockMap = new Map(
-    this.colorsStock.map(({ color, inStock }) => [color, inStock])
+    this.colorsStock.map(({ color, inStock, qty, sizes }) => [
+      color,
+      { inStock, qty, sizes },
+    ])
   );
 
   // Rebuild colorsStock array to match current colors
-  // Preserve existing stock status if available, default to true for new colors
-  this.colorsStock = colorKeys.map((color) => ({
-    color,
-    inStock: existingStockMap.has(color) ? existingStockMap.get(color) : true,
-  }));
+  // Preserve existing stock status/qty/sizes if available, default inStock to true for new colors
+  this.colorsStock = colorKeys.map((color) => {
+    const existing = existingStockMap.get(color);
+    return {
+      color,
+      inStock: existing ? existing.inStock : true,
+      qty: existing ? existing.qty : undefined,
+      sizes: existing ? existing.sizes : undefined,
+    };
+  });
 
   next();
 });
