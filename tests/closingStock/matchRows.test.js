@@ -81,15 +81,23 @@ it("warns of a marker collision when the same product+colour is hit by rows whos
   expect(warning.descriptions).toEqual(["WGR 53248 BURG (6X10)", "WGR 53248 BURG(R) (6X10)"]);
 });
 
-it("keeps sweepable and matched productId as plain strings even when given object ids", () => {
+it("keeps sweepable, matched productId and unresolvedColors productId as plain strings even when given object ids", () => {
   class FakeObjectId {
     constructor(value) { this.value = value; }
     toString() { return this.value; }
   }
-  const products = [prod({ id: new FakeObjectId("64ab"), article: "A1", colors: { BLK: [] } })];
-  const out = matchRows([row({ article: "A1", colorCode: "BLK", size: "6X10", qty: 5 })], products);
+  const products = [
+    prod({ id: new FakeObjectId("64ab"), article: "A1", colors: { BLK: [] } }),
+    prod({ id: new FakeObjectId("64ac"), article: "A2", colors: { BLK: [] } }),
+  ];
+  const out = matchRows([
+    row({ lineNo: 1, article: "A1", colorCode: "BLK", size: "6X10", qty: 5 }),
+    row({ lineNo: 2, article: "A2", colorCode: "ZZZZ", size: "6X10", qty: 5 }),
+  ], products);
   expect(out.matched[0].productId).toBe("64ab");
   expect(typeof out.matched[0].productId).toBe("string");
   expect([...out.sweepable]).toEqual(["64ab"]);
   expect(out.sweepable.has("64ab")).toBe(true);
+  expect(out.unresolvedColors[0].productId).toBe("64ac");
+  expect(typeof out.unresolvedColors[0].productId).toBe("string");
 });

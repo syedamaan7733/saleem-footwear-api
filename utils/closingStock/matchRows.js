@@ -164,7 +164,7 @@ function matchRows(rows, products) {
       const unresolvedKey = groupKey(chosenProduct._id, row.colorCode);
       if (!unresolvedColors.has(unresolvedKey)) {
         unresolvedColors.set(unresolvedKey, {
-          productId: chosenProduct._id,
+          productId: String(chosenProduct._id),
           article: chosenProduct.article,
           colorCode: row.colorCode,
           candidateKeys: Object.keys(chosenProduct.colors || {}),
