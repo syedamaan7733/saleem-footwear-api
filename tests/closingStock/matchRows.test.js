@@ -69,3 +69,27 @@ it("warns when a matched article's brand differs from its group", () => {
   const out = matchRows([row({ article: "A1", colorCode: "BLK", size: "6X10", qty: 5 })], products);
   expect(out.warnings.some((w) => w.type === "brand-mismatch")).toBe(true);
 });
+
+it("warns of a marker collision when the same product+colour is hit by rows whose raw description differs only by a condition marker", () => {
+  const products = [prod({ id: "a", article: "WGR53248", colors: { BURG: [] } })];
+  const out = matchRows([
+    row({ lineNo: 1, article: "WGR53248", colorCode: "BURG", size: "6X10", qty: 24, description: "WGR 53248 BURG (6X10)" }),
+    row({ lineNo: 2, article: "WGR53248", colorCode: "BURG", size: "6X10", qty: 1, description: "WGR 53248 BURG(R) (6X10)" }),
+  ], products);
+  const warning = out.warnings.find((w) => w.type === "marker-collision");
+  expect(warning).toMatchObject({ productId: "a", colorKey: "BURG", lineNos: [1, 2] });
+  expect(warning.descriptions).toEqual(["WGR 53248 BURG (6X10)", "WGR 53248 BURG(R) (6X10)"]);
+});
+
+it("keeps sweepable and matched productId as plain strings even when given object ids", () => {
+  class FakeObjectId {
+    constructor(value) { this.value = value; }
+    toString() { return this.value; }
+  }
+  const products = [prod({ id: new FakeObjectId("64ab"), article: "A1", colors: { BLK: [] } })];
+  const out = matchRows([row({ article: "A1", colorCode: "BLK", size: "6X10", qty: 5 })], products);
+  expect(out.matched[0].productId).toBe("64ab");
+  expect(typeof out.matched[0].productId).toBe("string");
+  expect([...out.sweepable]).toEqual(["64ab"]);
+  expect(out.sweepable.has("64ab")).toBe(true);
+});

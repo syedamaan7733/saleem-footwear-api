@@ -48,6 +48,14 @@ function groupKey(productId, colorText) {
   return [productId, colorText].join("\u0000");
 }
 
+/** Same condition/handling markers parseClosingStock strips before reading the colour code. */
+const MARKER_RE = /\s*\((?:R|B|\+|BX)\)/gi;
+
+/** Removes condition markers from a raw description, so two lines differing only by a marker compare equal. */
+function stripMarkers(description) {
+  return String(description ?? "").replace(MARKER_RE, "").trim();
+}
+
 /**
  * Matches parsed closing-stock rows to catalog products and colours.
  * Pure function: no I/O.
@@ -78,6 +86,7 @@ function matchRows(rows, products) {
   const unresolvedColors = new Map();
   const warnings = [];
   const articleRowCounts = new Map();
+  const matchedDescriptors = new Map();
 
   function bumpArticleCount(normArticle, resolved) {
     if (!articleRowCounts.has(normArticle)) articleRowCounts.set(normArticle, { total: 0, resolved: 0 });
@@ -171,7 +180,7 @@ function matchRows(rows, products) {
     const matchedKey = groupKey(chosenProduct._id, colorResult.key);
     if (!matched.has(matchedKey)) {
       matched.set(matchedKey, {
-        productId: chosenProduct._id,
+        productId: String(chosenProduct._id),
         article: chosenProduct.article,
         colorKey: colorResult.key,
         qty: 0,
@@ -184,13 +193,38 @@ function matchRows(rows, products) {
     entry.sizes.push({ size: row.size, qty: row.qty });
     entry.rows.push(row.lineNo);
 
+    if (!matchedDescriptors.has(matchedKey)) matchedDescriptors.set(matchedKey, []);
+    matchedDescriptors.get(matchedKey).push({ lineNo: row.lineNo, description: row.description });
+
     bumpArticleCount(normArticle, true);
+  }
+
+  for (const [matchedKey, descriptors] of matchedDescriptors) {
+    const byStripped = new Map();
+    for (const descriptor of descriptors) {
+      const strippedKey = stripMarkers(descriptor.description);
+      if (!byStripped.has(strippedKey)) byStripped.set(strippedKey, []);
+      byStripped.get(strippedKey).push(descriptor);
+    }
+    for (const cluster of byStripped.values()) {
+      const distinctDescriptions = [...new Set(cluster.map((descriptor) => descriptor.description))];
+      if (distinctDescriptions.length > 1) {
+        const { productId, colorKey } = matched.get(matchedKey);
+        warnings.push({
+          type: "marker-collision",
+          productId,
+          colorKey,
+          lineNos: cluster.map((descriptor) => descriptor.lineNo),
+          descriptions: distinctDescriptions,
+        });
+      }
+    }
   }
 
   const sweepable = new Set();
   for (const [normArticle, counts] of articleRowCounts) {
     if (counts.total > 0 && counts.total === counts.resolved) {
-      for (const product of byArticle.get(normArticle) || []) sweepable.add(product._id);
+      for (const product of byArticle.get(normArticle) || []) sweepable.add(String(product._id));
     }
   }
 
