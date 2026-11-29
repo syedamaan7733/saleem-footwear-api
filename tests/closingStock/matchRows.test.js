@@ -1,0 +1,71 @@
+const matchRows = require("../../utils/closingStock/matchRows");
+
+const prod = (o) => ({ _id: o.id, article: o.article, brand: o.brand || "WalkaroO",
+  itemSet: (o.sizes || ["6x10"]).map((size) => ({ size, lengths: 6 })), colors: o.colors });
+const row = (o) => ({ lineNo: o.lineNo || 1, description: o.description || "", article: o.article,
+  colorCode: o.colorCode, size: o.size, qty: o.qty, brandGroup: o.brandGroup || "WALKAROO" });
+
+it("picks the document whose size range overlaps most", () => {
+  const products = [prod({ id: "kids", article: "W5687", sizes: ["1x5"], colors: { SBRN: [] } }),
+                    prod({ id: "mens", article: "W5687", sizes: ["6x10"], colors: { SBRN: [] } })];
+  const out = matchRows([row({ article: "W5687", colorCode: "SBRN", size: "7X10", qty: 75 })], products);
+  expect(out.matched[0]).toMatchObject({ productId: "mens", colorKey: "SBRN", qty: 75 });
+});
+
+it("falls back to colour when no size overlaps and exactly one candidate owns it", () => {
+  const products = [prod({ id: "a", article: "X1", sizes: ["PORI 23-24"], colors: { BLK: [] } })];
+  const out = matchRows([row({ article: "X1", colorCode: "BLK", size: "6X10", qty: 5 })], products);
+  expect(out.matched[0]).toMatchObject({ productId: "a", colorKey: "BLK" });
+});
+
+it("reports the row as unmatched when no size overlaps and TWO candidates own the colour", () => {
+  const products = [
+    prod({ id: "kids", article: "W5687", sizes: ["1x5"], colors: { SBRN: [] } }),
+    prod({ id: "mens", article: "W5687", sizes: ["6x10"], colors: { SBRN: [] } }),
+  ];
+  const out = matchRows([row({ article: "W5687", colorCode: "SBRN", size: "11X12", qty: 24 })], products);
+  expect(out.matched).toHaveLength(0);
+  expect(out.warnings.some((w) => w.type === "no-size-overlap")).toBe(true);
+});
+
+it("SUMS two rows that land on the same product and colour", () => {
+  const products = [prod({ id: "a", article: "WGR53248", colors: { BURG: [] } })];
+  const out = matchRows([
+    row({ lineNo: 1, article: "WGR53248", colorCode: "BURG", size: "6X10", qty: 24 }),
+    row({ lineNo: 2, article: "WGR53248", colorCode: "BURG", size: "6X9", qty: 1 }),
+  ], products);
+  expect(out.matched).toHaveLength(1);
+  expect(out.matched[0].qty).toBe(25);
+  expect(out.matched[0].sizes).toEqual([{ size: "6X10", qty: 24 }, { size: "6X9", qty: 1 }]);
+});
+
+it("reports an unmatched article with near-miss suggestions", () => {
+  const products = [prod({ id: "a", article: "WC4843", colors: { LGRY: [] } })];
+  const out = matchRows([row({ article: "WC4823", colorCode: "LGRY", size: "6X10", qty: 48 })], products);
+  expect(out.matched).toHaveLength(0);
+  expect(out.unmatchedArticles[0]).toMatchObject({ article: "WC4823", suggestions: ["WC4843"] });
+});
+
+it("marks an article sweepable only when every one of its rows resolved", () => {
+  const products = [prod({ id: "a", article: "A1", colors: { BLK: [], NAVY: [] } })];
+  const ok = matchRows([row({ article: "A1", colorCode: "BLK", size: "6X10", qty: 5 })], products);
+  expect([...ok.sweepable]).toEqual(["a"]);
+  const bad = matchRows([
+    row({ lineNo: 1, article: "A1", colorCode: "BLK", size: "6X10", qty: 5 }),
+    row({ lineNo: 2, article: "A1", colorCode: "ZZZZ", size: "6X10", qty: 5 }),
+  ], products);
+  expect([...bad.sweepable]).toEqual([]);
+  expect(bad.unresolvedColors).toHaveLength(1);
+});
+
+it("returns an empty sweep set for an empty file", () => {
+  const out = matchRows([], [prod({ id: "a", article: "A1", colors: { BLK: [] } })]);
+  expect([...out.sweepable]).toEqual([]);
+  expect(out.matched).toEqual([]);
+});
+
+it("warns when a matched article's brand differs from its group", () => {
+  const products = [prod({ id: "a", article: "A1", brand: "AJANTA", colors: { BLK: [] } })];
+  const out = matchRows([row({ article: "A1", colorCode: "BLK", size: "6X10", qty: 5 })], products);
+  expect(out.warnings.some((w) => w.type === "brand-mismatch")).toBe(true);
+});

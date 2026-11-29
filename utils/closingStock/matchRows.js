@@ -1,0 +1,206 @@
+const { parseSizeRange, overlapScore } = require("./sizeRange");
+const resolveColor = require("./resolveColor");
+
+/** Uppercases and strips everything but letters and digits, so punctuation/case never block a match. */
+function normalizeArticle(value) {
+  return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/** Trims and uppercases, so stray whitespace/case never produces a false brand mismatch. */
+function normalizeBrand(value) {
+  return String(value ?? "").trim().toUpperCase();
+}
+
+/** Plain iterative Levenshtein edit distance between two strings. */
+function editDistance(a, b) {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const d = [];
+  for (let i = 0; i < rows; i++) {
+    d.push(new Array(cols).fill(0));
+    d[i][0] = i;
+  }
+  for (let j = 0; j < cols; j++) d[0][j] = j;
+  for (let i = 1; i < rows; i++) {
+    for (let j = 1; j < cols; j++) {
+      if (a[i - 1] === b[j - 1]) {
+        d[i][j] = d[i - 1][j - 1];
+      } else {
+        d[i][j] = 1 + Math.min(d[i - 1][j - 1], d[i - 1][j], d[i][j - 1]);
+      }
+    }
+  }
+  return d[rows - 1][cols - 1];
+}
+
+/** Best overlapScore between a row's size range and any size in a candidate's itemSet. Non-positive when nothing overlaps (or there is nothing to compare). */
+function bestSizeScore(rowRange, itemSet) {
+  let best = 0;
+  for (const item of itemSet || []) {
+    const score = overlapScore(rowRange, parseSizeRange(item.size));
+    if (score > best) best = score;
+  }
+  return best;
+}
+
+/** Joins a product id and a colour string into a map key that can't collide, even though colour keys may contain spaces. */
+function groupKey(productId, colorText) {
+  return [productId, colorText].join("\u0000");
+}
+
+/**
+ * Matches parsed closing-stock rows to catalog products and colours.
+ * Pure function: no I/O.
+ *
+ * Matching rule, per row:
+ *   1. Candidates = products sharing the row's normalised article.
+ *   2. Score each candidate by its best size-range overlap against the row.
+ *   3. A unique candidate with a positive top score wins outright.
+ *   4. Otherwise (no overlap anywhere, or a tie) fall back to colour: resolve the
+ *      row's colour code against each candidate's colour keys and keep the match
+ *      only if exactly one candidate owns it. Two or more owners is ambiguous.
+ *   5. Resolve the colour against the chosen product's colour keys.
+ *
+ * @param {Array<object>} rows - parsed closing-stock rows (see parseClosingStock.js).
+ * @param {Array<object>} products - catalog products with `_id`, `article`, `brand`, `itemSet`, `colors`.
+ * @returns {{ matched: object[], unmatchedArticles: object[], unresolvedColors: object[], sweepable: Set, warnings: object[] }}
+ */
+function matchRows(rows, products) {
+  const byArticle = new Map();
+  for (const product of products) {
+    const key = normalizeArticle(product.article);
+    if (!byArticle.has(key)) byArticle.set(key, []);
+    byArticle.get(key).push(product);
+  }
+
+  const matched = new Map();
+  const unmatchedArticles = new Map();
+  const unresolvedColors = new Map();
+  const warnings = [];
+  const articleRowCounts = new Map();
+
+  function bumpArticleCount(normArticle, resolved) {
+    if (!articleRowCounts.has(normArticle)) articleRowCounts.set(normArticle, { total: 0, resolved: 0 });
+    const counts = articleRowCounts.get(normArticle);
+    counts.total += 1;
+    if (resolved) counts.resolved += 1;
+  }
+
+  for (const row of rows) {
+    const normArticle = normalizeArticle(row.article);
+    const candidates = byArticle.get(normArticle) || [];
+
+    if (candidates.length === 0) {
+      if (!unmatchedArticles.has(normArticle)) {
+        const suggestions = [...byArticle.keys()]
+          .map((candidateKey) => ({ candidateKey, distance: editDistance(normArticle, candidateKey) }))
+          .filter((entry) => entry.distance <= 2)
+          .sort((a, b) => a.distance - b.distance)
+          .map((entry) => byArticle.get(entry.candidateKey)[0].article);
+        unmatchedArticles.set(normArticle, { article: row.article, rows: [], suggestions });
+      }
+      unmatchedArticles.get(normArticle).rows.push(row.lineNo);
+      continue;
+    }
+
+    const rowRange = parseSizeRange(row.size);
+    const scores = candidates.map((candidate) => bestSizeScore(rowRange, candidate.itemSet));
+    const maxScore = Math.max(...scores);
+    const topCount = scores.filter((score) => score === maxScore).length;
+
+    let chosenProduct = null;
+    let colorResult = null;
+    let ambiguous = false;
+
+    if (topCount === 1 && maxScore > 0) {
+      chosenProduct = candidates[scores.indexOf(maxScore)];
+    } else {
+      const owners = [];
+      for (const candidate of candidates) {
+        const candidateKeys = Object.keys(candidate.colors || {});
+        const result = resolveColor(row.colorCode, candidateKeys);
+        if (result.key !== null) owners.push({ product: candidate, result });
+      }
+      if (owners.length === 1) {
+        chosenProduct = owners[0].product;
+        colorResult = owners[0].result;
+      } else {
+        ambiguous = true;
+      }
+    }
+
+    if (ambiguous) {
+      warnings.push({ type: "no-size-overlap", lineNo: row.lineNo, article: row.article, colorCode: row.colorCode, size: row.size });
+      bumpArticleCount(normArticle, false);
+      continue;
+    }
+
+    if (normalizeBrand(chosenProduct.brand) !== normalizeBrand(row.brandGroup)) {
+      warnings.push({
+        type: "brand-mismatch",
+        productId: chosenProduct._id,
+        article: row.article,
+        brand: chosenProduct.brand,
+        brandGroup: row.brandGroup,
+        lineNo: row.lineNo,
+      });
+    }
+
+    if (!colorResult) {
+      const candidateKeys = Object.keys(chosenProduct.colors || {});
+      colorResult = resolveColor(row.colorCode, candidateKeys);
+    }
+
+    if (colorResult.key === null) {
+      const unresolvedKey = groupKey(chosenProduct._id, row.colorCode);
+      if (!unresolvedColors.has(unresolvedKey)) {
+        unresolvedColors.set(unresolvedKey, {
+          productId: chosenProduct._id,
+          article: chosenProduct.article,
+          colorCode: row.colorCode,
+          candidateKeys: Object.keys(chosenProduct.colors || {}),
+          suggestions: colorResult.suggestions,
+          rows: [],
+        });
+      }
+      unresolvedColors.get(unresolvedKey).rows.push(row.lineNo);
+      bumpArticleCount(normArticle, false);
+      continue;
+    }
+
+    const matchedKey = groupKey(chosenProduct._id, colorResult.key);
+    if (!matched.has(matchedKey)) {
+      matched.set(matchedKey, {
+        productId: chosenProduct._id,
+        article: chosenProduct.article,
+        colorKey: colorResult.key,
+        qty: 0,
+        sizes: [],
+        rows: [],
+      });
+    }
+    const entry = matched.get(matchedKey);
+    entry.qty += Number(row.qty) || 0;
+    entry.sizes.push({ size: row.size, qty: row.qty });
+    entry.rows.push(row.lineNo);
+
+    bumpArticleCount(normArticle, true);
+  }
+
+  const sweepable = new Set();
+  for (const [normArticle, counts] of articleRowCounts) {
+    if (counts.total > 0 && counts.total === counts.resolved) {
+      for (const product of byArticle.get(normArticle) || []) sweepable.add(product._id);
+    }
+  }
+
+  return {
+    matched: [...matched.values()],
+    unmatchedArticles: [...unmatchedArticles.values()],
+    unresolvedColors: [...unresolvedColors.values()],
+    sweepable,
+    warnings,
+  };
+}
+
+module.exports = matchRows;
