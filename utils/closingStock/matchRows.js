@@ -87,6 +87,12 @@ function matchRows(rows, products) {
   const warnings = [];
   const articleRowCounts = new Map();
   const matchedDescriptors = new Map();
+  // Per article, the set of product ids a row actually resolved to - as
+  // opposed to every document that merely shares the article's prefix+number.
+  // An article can legitimately be several documents (e.g. a kids' and a
+  // men's size split at different prices); only the ones rows chose may
+  // ever be swept.
+  const resolvedProductIdsByArticle = new Map();
 
   function bumpArticleCount(normArticle, resolved) {
     if (!articleRowCounts.has(normArticle)) articleRowCounts.set(normArticle, { total: 0, resolved: 0 });
@@ -196,6 +202,11 @@ function matchRows(rows, products) {
     if (!matchedDescriptors.has(matchedKey)) matchedDescriptors.set(matchedKey, []);
     matchedDescriptors.get(matchedKey).push({ lineNo: row.lineNo, description: row.description });
 
+    if (!resolvedProductIdsByArticle.has(normArticle)) {
+      resolvedProductIdsByArticle.set(normArticle, new Set());
+    }
+    resolvedProductIdsByArticle.get(normArticle).add(String(chosenProduct._id));
+
     bumpArticleCount(normArticle, true);
   }
 
@@ -221,10 +232,15 @@ function matchRows(rows, products) {
     }
   }
 
+  // Seeded from the products rows actually chose for this article, not from
+  // every document sharing the article's bucket - the all-resolved gate then
+  // only ever narrows this further, it never widens it back out.
   const sweepable = new Set();
   for (const [normArticle, counts] of articleRowCounts) {
     if (counts.total > 0 && counts.total === counts.resolved) {
-      for (const product of byArticle.get(normArticle) || []) sweepable.add(String(product._id));
+      for (const productId of resolvedProductIdsByArticle.get(normArticle) || []) {
+        sweepable.add(productId);
+      }
     }
   }
 

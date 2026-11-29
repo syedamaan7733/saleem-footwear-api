@@ -86,4 +86,30 @@ describe("POST /api/v1/stock-import/preview", () => {
       .attach("file", bad, "not-closing-stock.xlsx");
     expect(res.status).toBe(400);
   });
+
+  it("rejects a non-spreadsheet file (e.g. an image picked by mistake) with 400, not 500", async () => {
+    // xlsx.read throws its own "PNG Image File is not a spreadsheet" for
+    // this, a message that never matched the old /closing stock/i filter and
+    // escaped as an uncaught 500. Picking the wrong file out of a Downloads
+    // folder is the most likely mistake an admin makes.
+    const pngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(100),
+    ]);
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/preview")
+      .attach("file", pngBytes, "closing-stock.png");
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects a file over the upload size limit with 400, not 500", async () => {
+    // multer rejects this before the route handler ever runs (LIMIT_FILE_SIZE),
+    // and the global error handler previously had no special case for it, so
+    // it fell through to the default 500.
+    const tooBig = Buffer.alloc(6 * 1024 * 1024, 1);
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/preview")
+      .attach("file", tooBig, "closing-stock-huge.xls");
+    expect(res.status).toBe(400);
+  });
 });

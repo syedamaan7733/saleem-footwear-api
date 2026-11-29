@@ -65,6 +65,17 @@ const stockImportRunSchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
+  // Persisted "pending" before the catalog write runs, flipped to "applied"
+  // only once it completes, so a crash mid-write still leaves an audit
+  // record of what the run intended rather than none at all.
+  status: {
+    type: String,
+    enum: ["pending", "applied", "failed"],
+    default: "pending",
+  },
+  error: {
+    type: String,
+  },
   counts: {
     rows: Number,
     matched: Number,

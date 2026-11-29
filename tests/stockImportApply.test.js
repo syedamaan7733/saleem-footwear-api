@@ -156,11 +156,46 @@ describe("POST /api/v1/stock-import/apply", () => {
   });
 
   it("derives product-level inStock as the OR of its colours", async () => {
+    // A product with a single colour whose only matched row reports a zero
+    // quantity ends that colour at inStock:false - and since it owns no
+    // other colour, product-level inStock (the OR of all its colours) must
+    // land on false too. Deliberately self-contained (one product, one row,
+    // no sibling document, no sweep involved at all) so this proves the OR
+    // purely from a product's own matched-row colours.
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "8888",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"] },
+    });
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [1, "8888 BLK                (6X10)", 0, "PR"],
+    ]);
+    xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
+    const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+    await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", buffer, "closing-stock-zero-qty.xlsx");
+
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.every((c) => c.inStock === false)).toBe(true);
+    expect(after.colorsStock.every((c) => c.qty === 0)).toBe(true);
+    expect(after.inStock).toBe(false);
+  });
+
+  it("does NOT sweep a sibling document whose rows never resolved to it", async () => {
     // Two products share article WGP53443. The file's only two rows for that
     // article (BLK qty 42, BRN qty 50) resolve against the first product's
-    // colours, making the whole article sweepable for every product that
-    // shares it. The second product owns neither colour, so both of its
-    // colours get swept to zero -> product-level inStock must end up false.
+    // colours - the second product, sharing only the article number, owns
+    // neither colour and no row ever chose it. Sweepable must be seeded from
+    // the products rows actually resolved to, not from every document that
+    // merely shares the article bucket - the women's/kids' WLR73014 hazard
+    // from the design doc, reproduced with two sibling documents here.
     await Product.create({
       brand: "WalkaroO",
       article: "WGP53443",
@@ -168,18 +203,19 @@ describe("POST /api/v1/stock-import/apply", () => {
       itemSet: [{ size: "6x10", lengths: 6 }],
       colors: { BLK: ["a.jpg"], BRN: ["b.jpg"] },
     });
-    const p = await Product.create({
+    const sibling = await Product.create({
       brand: "WalkaroO",
       article: "WGP53443",
-      price: 1,
+      price: 269,
+      gender: "female",
       itemSet: [{ size: "6x10", lengths: 6 }],
       colors: { ZZX1: ["c.jpg"], ZZX2: ["d.jpg"] },
     });
     await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
-    const after = await Product.findById(p._id);
-    expect(after.colorsStock.every((c) => c.inStock === false)).toBe(true);
+    const after = await Product.findById(sibling._id);
+    expect(after.colorsStock.every((c) => c.inStock === true)).toBe(true);
     expect(after.colorsStock.every((c) => c.qty === 0)).toBe(true);
-    expect(after.inStock).toBe(false);
+    expect(after.inStock).toBe(true);
   });
 
   it("is idempotent: applying the same file twice gives the same quantities", async () => {
@@ -214,5 +250,46 @@ describe("POST /api/v1/stock-import/apply", () => {
     expect(run.reportDate.toISOString().slice(0, 10)).toBe("2026-11-26");
     expect(run.changes.length).toBeGreaterThan(0);
     expect(run.changes[0]).toHaveProperty("before.qty");
+    // Persisted with the full plan before the write runs, then flipped once
+    // the write actually completes - never left at "pending" on success.
+    expect(run.status).toBe("applied");
+  });
+
+  it("does not touch a colour-less product sharing a fully-resolved article", async () => {
+    // Mirrors the measured catalog shape: a colour-less document sharing an
+    // article with a document whose rows fully resolve must never be forced
+    // out of stock just for being swept-up by the gate.
+    await Product.create({
+      brand: "WalkaroO",
+      article: "WGP53443",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], BRN: ["b.jpg"] },
+    });
+    const colorless = await Product.create({
+      brand: "WalkaroO",
+      article: "WGP53443",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: {},
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    const after = await Product.findById(colorless._id);
+    expect(after.inStock).toBe(true);
+    expect(after.colorsStock).toEqual([]);
+  });
+
+  it("writes a single bulkWrite rather than one save() per product", async () => {
+    const bulkWriteSpy = jest.spyOn(Product, "bulkWrite");
+    await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"], DBRN: ["b.jpg"] },
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    expect(bulkWriteSpy).toHaveBeenCalledTimes(1);
+    bulkWriteSpy.mockRestore();
   });
 });

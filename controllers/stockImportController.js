@@ -50,12 +50,13 @@ const previewStockImport = async (req, res) => {
   try {
     parsed = parseClosingStock(req.file.buffer);
   } catch (error) {
-    // parseClosingStock throws a plain Error (message matches /closing stock/i)
-    // when the workbook doesn't look like a closing-stock report at all.
-    if (/closing stock/i.test(error.message)) {
-      throw new CustomError.BadRequestError(error.message);
-    }
-    throw error;
+    // Anything parseClosingStock throws - a missing header, a wrong-column
+    // spreadsheet, or a file that isn't a spreadsheet at all (xlsx's own
+    // "PNG Image File is not a spreadsheet" for a picked-wrong-file mistake) -
+    // means this upload, not the server. Always a 400.
+    throw new CustomError.BadRequestError(
+      `Could not read this file as a closing-stock workbook: ${error.message}`
+    );
   }
 
   const { reportDate, brandGroups, rows, warnings: parseWarnings } = parsed;
@@ -177,12 +178,13 @@ const applyStockImport = async (req, res) => {
   try {
     parsed = parseClosingStock(req.file.buffer);
   } catch (error) {
-    // parseClosingStock throws a plain Error (message matches /closing stock/i)
-    // when the workbook doesn't look like a closing-stock report at all.
-    if (/closing stock/i.test(error.message)) {
-      throw new CustomError.BadRequestError(error.message);
-    }
-    throw error;
+    // Anything parseClosingStock throws - a missing header, a wrong-column
+    // spreadsheet, or a file that isn't a spreadsheet at all (xlsx's own
+    // "PNG Image File is not a spreadsheet" for a picked-wrong-file mistake) -
+    // means this upload, not the server. Always a 400.
+    throw new CustomError.BadRequestError(
+      `Could not read this file as a closing-stock workbook: ${error.message}`
+    );
   }
 
   const { reportDate, rows, warnings: parseWarnings } = parsed;
@@ -233,30 +235,32 @@ const applyStockImport = async (req, res) => {
     for (const productId of sweepable) productIdsToTouch.add(productId);
   }
 
-  // Writing needs hydrated documents so they can be saved.
-  const hydratedProducts = await Product.find({
-    _id: { $in: [...productIdsToTouch] },
-  });
-  const hydratedById = new Map(
-    hydratedProducts.map((doc) => [String(doc._id), doc])
-  );
-
+  // No second (hydrated) query: everything the write needs - current
+  // colorsStock for the "before" snapshot, and the colours Map for ordering -
+  // is already on the lean documents fetched above for matching. bulkWrite
+  // below writes by _id directly, so full documents (with their `images`
+  // arrays) never need to come back over the wire at all.
   const changes = [];
+  const bulkOps = [];
   let sweptCount = 0;
 
   for (const productId of productIdsToTouch) {
-    const doc = hydratedById.get(productId);
     const leanProduct = leanById.get(productId);
-    if (!doc || !leanProduct) continue;
+    if (!leanProduct) continue;
 
     // Rebuilt in colours-Map order: the storefront reads availability
     // positionally, so colorsStock must always line up with colors' keys.
     const colorKeys = Object.keys(leanProduct.colors || {});
+    // A product with no colours is something this import has nothing to say
+    // about - skip it entirely rather than let an empty colorsStock force
+    // product-level inStock to false with no change record anywhere.
+    if (colorKeys.length === 0) continue;
+
     const productMatches = matchedByProduct.get(productId) || new Map();
     const doSweep = !sweepDisabled && sweepable.has(productId);
 
     const newColorsStock = colorKeys.map((color) => {
-      const before = currentStock(doc, color);
+      const before = currentStock(leanProduct, color);
 
       if (productMatches.has(color)) {
         const entry = productMatches.get(color);
@@ -298,9 +302,13 @@ const applyStockImport = async (req, res) => {
       };
     });
 
-    doc.colorsStock = newColorsStock;
-    doc.inStock = newColorsStock.some((c) => c.inStock);
-    await doc.save();
+    const newInStock = newColorsStock.some((c) => c.inStock);
+    bulkOps.push({
+      updateOne: {
+        filter: { _id: productId },
+        update: { $set: { colorsStock: newColorsStock, inStock: newInStock } },
+      },
+    });
   }
 
   const warnings = [...parseWarnings, ...matchWarnings].map((warning) =>
@@ -322,6 +330,12 @@ const applyStockImport = async (req, res) => {
     swept: sweptCount,
   };
 
+  // Persisted with the full computed plan *before* the write runs: a
+  // timeout, an Atlas blip or one failing op partway through bulkWrite still
+  // leaves an audit record of exactly what this run intended to change,
+  // rather than no record at all. Marked "applied" only once the write
+  // actually completes; a crash in between leaves it "pending" so the admin
+  // can tell the catalog may be partly written.
   const run = await StockImportRun.create({
     fileName: req.file.originalname,
     reportDate,
@@ -329,7 +343,21 @@ const applyStockImport = async (req, res) => {
     counts,
     changes,
     warnings,
+    status: "pending",
   });
+
+  try {
+    if (bulkOps.length > 0) {
+      await Product.bulkWrite(bulkOps);
+    }
+    run.status = "applied";
+    await run.save();
+  } catch (error) {
+    run.status = "failed";
+    run.error = error.message;
+    await run.save();
+    throw error;
+  }
 
   res.status(StatusCodes.CREATED).json({
     runId: run._id,
