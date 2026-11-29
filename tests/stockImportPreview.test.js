@@ -1,5 +1,6 @@
 const request = require("supertest");
 const path = require("path");
+const xlsx = require("xlsx");
 const app = require("../app");
 const Product = require("../models/Product");
 
@@ -67,6 +68,20 @@ describe("POST /api/v1/stock-import/preview", () => {
 
   it("rejects a request with no file", async () => {
     const res = await adminAgent().post("/api/v1/stock-import/preview");
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects a workbook that is not a closing-stock report", async () => {
+    const wb = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(
+      wb,
+      xlsx.utils.aoa_to_sheet([["name", "qty"], ["widget", 3]]),
+      "Sheet1"
+    );
+    const bad = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/preview")
+      .attach("file", bad, "not-closing-stock.xlsx");
     expect(res.status).toBe(400);
   });
 });
