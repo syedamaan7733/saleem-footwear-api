@@ -33,9 +33,11 @@ function adminAgent() {
 
 describe("POST /api/v1/stock-import/preview", () => {
   it("rejects a non-admin", async () => {
-    const res = await request(app)
-      .post("/api/v1/stock-import/preview")
-      .attach("file", FIXTURE);
+    // authenticateUser runs before upload.single("file") and rejects before
+    // any body is read, so attaching the 52KB fixture here only races the
+    // server's early-close against supertest still streaming it (EPIPE).
+    // The assertion only cares about the auth outcome, not the upload.
+    const res = await request(app).post("/api/v1/stock-import/preview");
     expect([401, 403]).toContain(res.status);
   });
 
