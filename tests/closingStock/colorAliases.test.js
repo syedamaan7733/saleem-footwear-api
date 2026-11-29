@@ -6,6 +6,8 @@ describe("colorAliases", () => {
     expect(COLOR_ALIASES.TFE).toBe("TOFFEE");
     expect(COLOR_ALIASES.BRN).toBeUndefined();
     expect(COLOR_ALIASES.GYBL).toBeUndefined();
+    expect(COLOR_ALIASES.BLGY).toBeUndefined();
+    expect(COLOR_ALIASES.DGBR).toBeUndefined();
   });
 
   it("provides decomposition tokens", () => {
