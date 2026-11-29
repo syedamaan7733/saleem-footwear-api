@@ -68,6 +68,21 @@ describe("POST /api/v1/stock-import/preview", () => {
     expect(res.body.unmatchedArticles.length).toBeGreaterThan(0);
   });
 
+  it("carries the file's rows on each unmatched article so the UI can pre-fill", async () => {
+    const res = await adminAgent().post("/api/v1/stock-import/preview").attach("file", FIXTURE);
+    const gg = res.body.unmatchedArticles.find((u) => u.article === "GG5688");
+    expect(gg.fileRows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ colorCode: "BRN", qty: 24, size: "6X10" }),
+      expect.objectContaining({ colorCode: "TAN", qty: 31, size: "6X10" }),
+    ]));
+  });
+
+  it("reports blocked rows separately from warnings", async () => {
+    const res = await adminAgent().post("/api/v1/stock-import/preview").attach("file", FIXTURE);
+    expect(Array.isArray(res.body.blockedRows)).toBe(true);
+    expect(res.body.counts.blockedRows).toBe(res.body.blockedRows.length);
+  });
+
   it("rejects a request with no file", async () => {
     const res = await adminAgent().post("/api/v1/stock-import/preview");
     expect(res.status).toBe(400);

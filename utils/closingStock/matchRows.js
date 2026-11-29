@@ -113,9 +113,16 @@ function matchRows(rows, products) {
           .filter((entry) => entry.distance <= 2)
           .sort((a, b) => a.distance - b.distance)
           .map((entry) => byArticle.get(entry.candidateKey)[0].article);
-        unmatchedArticles.set(normArticle, { article: row.article, rows: [], suggestions });
+        unmatchedArticles.set(normArticle, { article: row.article, rows: [], fileRows: [], suggestions });
       }
-      unmatchedArticles.get(normArticle).rows.push(row.lineNo);
+      const unmatchedEntry = unmatchedArticles.get(normArticle);
+      unmatchedEntry.rows.push(row.lineNo);
+      unmatchedEntry.fileRows.push({
+        lineNo: row.lineNo,
+        colorCode: row.colorCode,
+        size: row.size,
+        qty: row.qty,
+      });
       continue;
     }
 

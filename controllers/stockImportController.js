@@ -77,6 +77,7 @@ const previewStockImport = async (req, res) => {
     matched,
     unmatchedArticles,
     unresolvedColors,
+    blockedRows = [],
     sweepable,
     warnings: matchWarnings,
   } = matchRows(rows, matchInput);
@@ -139,6 +140,7 @@ const previewStockImport = async (req, res) => {
       matched: matched.length,
       unmatchedArticles: unmatchedArticles.length,
       unresolvedColors: unresolvedColors.length,
+      blockedRows: blockedRows.length,
       sweep: sweep.length,
       // Surfaced separately: a later apply step refuses to run the
       // out-of-stock sweep when this is non-zero.
@@ -147,6 +149,7 @@ const previewStockImport = async (req, res) => {
     changes,
     unmatchedArticles,
     unresolvedColors,
+    blockedRows,
     sweep,
     warnings,
   });
@@ -208,6 +211,7 @@ const applyStockImport = async (req, res) => {
     matched,
     unmatchedArticles,
     unresolvedColors,
+    blockedRows = [],
     sweepable,
     warnings: matchWarnings,
   } = matchRows(rows, matchInput);
@@ -327,6 +331,7 @@ const applyStockImport = async (req, res) => {
     matched: matched.length,
     unmatchedArticles: unmatchedArticles.length,
     unresolvedColors: unresolvedColors.length,
+    blockedRows: blockedRows.length,
     swept: sweptCount,
   };
 
@@ -363,6 +368,7 @@ const applyStockImport = async (req, res) => {
     runId: run._id,
     counts,
     changes,
+    blockedRows,
     warnings,
     sweepSkipped: sweepDisabled,
   });
