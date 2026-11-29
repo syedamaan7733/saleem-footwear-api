@@ -1,7 +1,10 @@
 const router = require("express").Router();
 const multer = require("multer");
 
-const { previewStockImport } = require("../controllers/stockImportController");
+const {
+  previewStockImport,
+  applyStockImport,
+} = require("../controllers/stockImportController");
 const {
   authenticateUser,
   authorizePermission,
@@ -21,6 +24,12 @@ router.post(
   "/preview",
   [authenticateUser, authorizePermission("admin"), upload.single("file")],
   previewStockImport
+);
+
+router.post(
+  "/apply",
+  [authenticateUser, authorizePermission("admin"), upload.single("file")],
+  applyStockImport
 );
 
 module.exports = router;

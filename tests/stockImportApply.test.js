@@ -1,0 +1,165 @@
+const request = require("supertest");
+const path = require("path");
+const app = require("../app");
+const Product = require("../models/Product");
+const StockImportRun = require("../models/StockImportRun");
+
+const base = "/api/v1/auth";
+const FIXTURE = path.join(__dirname, "fixtures/closing-stock.xls");
+
+// The first registered user becomes admin (see tests/adminGuards.test.js).
+async function makeAdmin() {
+  await request(app)
+    .post(`${base}/register`)
+    .send({ name: "Admin User", phone: "9000000001", pin: "111111" });
+  const res = await request(app)
+    .post(`${base}/login`)
+    .send({ identifier: "9000000001", pin: "111111" });
+  return res.body.token;
+}
+
+let adminToken;
+
+beforeEach(async () => {
+  adminToken = await makeAdmin();
+});
+
+function adminAgent() {
+  return {
+    post: (url) =>
+      request(app).post(url).set("Authorization", `Bearer ${adminToken}`),
+  };
+}
+
+describe("POST /api/v1/stock-import/apply", () => {
+  it("writes quantities, sizes and inStock for matched rows", async () => {
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"], DBRN: ["b.jpg"] },
+    });
+    await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", FIXTURE)
+      .expect(201);
+    const after = await Product.findById(p._id);
+    const sbrn = after.colorsStock.find((c) => c.color === "SBRN");
+    expect(sbrn.qty).toBe(214);
+    expect(sbrn.inStock).toBe(true);
+    expect(sbrn.sizes.map((s) => s.size)).toEqual(
+      expect.arrayContaining(["6X10", "1X5"])
+    );
+  });
+
+  it("keeps colorsStock in the same order as the colours Map", async () => {
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"], DBRN: ["b.jpg"] },
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.map((c) => c.color)).toEqual([
+      ...after.colors.keys(),
+    ]);
+  });
+
+  it("sweeps a colour absent from the file when every row for that article resolved", async () => {
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "WGP53443",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], BRN: ["b.jpg"], OLV: ["c.jpg"] },
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.find((c) => c.color === "OLV")).toMatchObject({
+      inStock: false,
+      qty: 0,
+    });
+  });
+
+  it("does NOT sweep an article that has an unresolved row", async () => {
+    // W5687's file rows include BKGY, GREEN, LXBK, LXBR and BRN, none of which resolve
+    // against these colour keys. One unresolved row must disable the sweep for the whole
+    // article, leaving LNXBRN — absent from the file — still in stock.
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"], DBRN: ["b.jpg"], LNXBRN: ["c.jpg"] },
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.find((c) => c.color === "LNXBRN").inStock).toBe(
+      true
+    );
+  });
+
+  it("derives product-level inStock as the OR of its colours", async () => {
+    // Two products share article WGP53443. The file's only two rows for that
+    // article (BLK qty 42, BRN qty 50) resolve against the first product's
+    // colours, making the whole article sweepable for every product that
+    // shares it. The second product owns neither colour, so both of its
+    // colours get swept to zero -> product-level inStock must end up false.
+    await Product.create({
+      brand: "WalkaroO",
+      article: "WGP53443",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], BRN: ["b.jpg"] },
+    });
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "WGP53443",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { ZZX1: ["c.jpg"], ZZX2: ["d.jpg"] },
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.every((c) => c.inStock === false)).toBe(true);
+    expect(after.colorsStock.every((c) => c.qty === 0)).toBe(true);
+    expect(after.inStock).toBe(false);
+  });
+
+  it("is idempotent: applying the same file twice gives the same quantities", async () => {
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"] },
+    });
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    const first = (await Product.findById(p._id)).colorsStock[0].qty;
+    await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
+    expect((await Product.findById(p._id)).colorsStock[0].qty).toBe(first);
+  });
+
+  it("records the run with before/after detail", async () => {
+    // Collections are wiped after every test (tests/setup.js), so this test
+    // is self-contained: without a matching product, there would be nothing
+    // for the run to have changed.
+    await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"], DBRN: ["b.jpg"] },
+    });
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", FIXTURE);
+    const run = await StockImportRun.findById(res.body.runId);
+    expect(run.reportDate.toISOString().slice(0, 10)).toBe("2026-11-26");
+    expect(run.changes.length).toBeGreaterThan(0);
+    expect(run.changes[0]).toHaveProperty("before.qty");
+  });
+});
