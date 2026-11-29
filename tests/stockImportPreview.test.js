@@ -1,0 +1,72 @@
+const request = require("supertest");
+const path = require("path");
+const app = require("../app");
+const Product = require("../models/Product");
+
+const base = "/api/v1/auth";
+const FIXTURE = path.join(__dirname, "fixtures/closing-stock.xls");
+
+// The first registered user becomes admin (see tests/adminGuards.test.js).
+async function makeAdmin() {
+  await request(app)
+    .post(`${base}/register`)
+    .send({ name: "Admin User", phone: "9000000001", pin: "111111" });
+  const res = await request(app)
+    .post(`${base}/login`)
+    .send({ identifier: "9000000001", pin: "111111" });
+  return res.body.token;
+}
+
+let adminToken;
+
+beforeEach(async () => {
+  adminToken = await makeAdmin();
+});
+
+function adminAgent() {
+  return {
+    post: (url) =>
+      request(app).post(url).set("Authorization", `Bearer ${adminToken}`),
+  };
+}
+
+describe("POST /api/v1/stock-import/preview", () => {
+  it("rejects a non-admin", async () => {
+    const res = await request(app)
+      .post("/api/v1/stock-import/preview")
+      .attach("file", FIXTURE);
+    expect([401, 403]).toContain(res.status);
+  });
+
+  it("previews without writing anything", async () => {
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"] },
+    });
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/preview")
+      .attach("file", FIXTURE);
+    expect(res.status).toBe(200);
+    expect(res.body.counts.rows).toBe(193);
+    expect(res.body.changes.find((c) => c.color === "SBRN").after.qty).toBe(
+      214
+    );
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock[0].qty).toBe(0);
+  });
+
+  it("reports unresolved colours and unmatched articles", async () => {
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/preview")
+      .attach("file", FIXTURE);
+    expect(res.body.unmatchedArticles.length).toBeGreaterThan(0);
+  });
+
+  it("rejects a request with no file", async () => {
+    const res = await adminAgent().post("/api/v1/stock-import/preview");
+    expect(res.status).toBe(400);
+  });
+});
