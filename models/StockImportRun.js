@@ -10,6 +10,16 @@ const stockSnapshotSchema = new mongoose.Schema({
   qty: {
     type: Number,
   },
+  sizes: {
+    type: [
+      {
+        size: { type: String },
+        qty: { type: Number },
+        inStock: { type: Boolean },
+        _id: false,
+      },
+    ],
+  },
   _id: false,
 });
 

@@ -110,18 +110,16 @@ const previewStockImport = async (req, res) => {
   for (const productId of sweepable) {
     const product = productsById.get(productId);
     if (!product) continue;
-    for (const stock of product.colorsStock || []) {
-      const key = `${productId}\u0000${stock.color}`;
+    // Same source apply uses to rebuild colorsStock (Object.keys(colors)),
+    // so preview can never show a sweep candidate apply wouldn't also see.
+    for (const color of Object.keys(product.colors || {})) {
+      const key = `${productId}\u0000${color}`;
       if (matchedKeys.has(key)) continue;
       sweep.push({
         productId,
         article: product.article,
-        color: stock.color,
-        before: {
-          qty: stock.qty ?? 0,
-          inStock: stock.inStock ?? false,
-          sizes: stock.sizes || [],
-        },
+        color,
+        before: currentStock(product, color),
         after: { qty: 0, inStock: false, sizes: [] },
       });
     }

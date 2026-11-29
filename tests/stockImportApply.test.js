@@ -1,5 +1,6 @@
 const request = require("supertest");
 const path = require("path");
+const xlsx = require("xlsx");
 const app = require("../app");
 const Product = require("../models/Product");
 const StockImportRun = require("../models/StockImportRun");
@@ -32,6 +33,14 @@ function adminAgent() {
 }
 
 describe("POST /api/v1/stock-import/apply", () => {
+  it("rejects a non-admin", async () => {
+    // No token and no attachment: authenticateUser rejects before any body
+    // is read, so attaching a file here would only race the server's
+    // early-close against supertest still streaming it.
+    const res = await request(app).post("/api/v1/stock-import/apply");
+    expect([401, 403]).toContain(res.status);
+  });
+
   it("writes quantities, sizes and inStock for matched rows", async () => {
     const p = await Product.create({
       brand: "WalkaroO",
@@ -98,6 +107,50 @@ describe("POST /api/v1/stock-import/apply", () => {
     await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
     const after = await Product.findById(p._id);
     expect(after.colorsStock.find((c) => c.color === "LNXBRN").inStock).toBe(
+      true
+    );
+  });
+
+  it("refuses the sweep for the whole upload when a row is unparseable", async () => {
+    // matchRows sees only the one parseable row below; by its own accounting
+    // article "9999" is 100% resolved (1 of 1), which would normally make it
+    // sweepable. The second row never reaches matchRows at all -
+    // parseClosingStock drops it as "unparseable-row" first, because it has
+    // no trailing "(NxM)" size - so there is no article to blame it on, and
+    // the controller must refuse the sweep for the entire upload rather than
+    // trust matchRows' per-article count. Without that extra gate, RED
+    // (never mentioned) would be swept to zero; with it, RED must survive.
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "9999",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], RED: ["b.jpg"] },
+    });
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [1, "9999 BLK                (6X10)", 7, "PR"],
+      [2, "9999 BLK NO TRAILING SIZE", 3, "PR"],
+    ]);
+    xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
+    const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", buffer, "closing-stock-bad-row.xlsx");
+
+    expect(res.status).toBe(201);
+    expect(res.body.sweepSkipped).toBe(true);
+    expect(res.body.counts.swept).toBe(0);
+    expect(
+      res.body.warnings.some((w) => /sweep skipped/i.test(w))
+    ).toBe(true);
+
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.find((c) => c.color === "BLK").qty).toBe(7);
+    expect(after.colorsStock.find((c) => c.color === "RED").inStock).toBe(
       true
     );
   });
