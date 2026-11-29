@@ -43,4 +43,32 @@ describe("parseClosingStock", () => {
     const bad = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
     expect(() => parseClosingStock(bad)).toThrow(/closing stock/i);
   });
+
+  it("does not let a differently-named branch's repeated page chrome leak into brandGroups", () => {
+    const xlsx = require("xlsx");
+    const aoa = [
+      ["ACME TRADERS", "", "", ""],
+      ["", "", "", ""],
+      ["CLOSING STOCK AS ON 01/01/2026", "", "", ""],
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      ["", "", "", ""],
+      ["WALKAROO", "", "", ""],
+      [1, "4610 BLK                     (6X10)", 15, "PAIR"],
+      ["", "", "", ""],
+      ["", "", "", ""],
+      ["ACME TRADERS", "", "", ""],
+      ["CLOSING STOCK AS ON 01/01/2026", "", "", ""],
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [2, "BX 1669 BKYL                 (6X10)", 55, "PAIR"],
+    ];
+    const wb = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(wb, xlsx.utils.aoa_to_sheet(aoa), "Sheet1");
+    const buffer = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+
+    const out = parseClosingStock(buffer);
+
+    expect(out.brandGroups).toEqual(["WALKAROO"]);
+    expect(out.rows).toHaveLength(2);
+    expect(out.rows.every((r) => r.brandGroup === "WALKAROO")).toBe(true);
+  });
 });

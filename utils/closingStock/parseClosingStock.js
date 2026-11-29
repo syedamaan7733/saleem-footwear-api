@@ -3,21 +3,6 @@ const xlsx = require("xlsx");
 /** Expected header cells for the MARG ERP closing-stock report, in column order. */
 const EXPECTED_HEADER = ["S.No.", "Description", "Total Stock", "Unit"];
 
-/**
- * Known report chrome that can sit on its own line (non-empty first cell, all
- * other cells blank) but is not a brand-group heading. These repeat on every
- * printed page of the report, so they must be recognised wherever they occur,
- * not just in the opening preamble.
- */
-const CHROME_PATTERNS = [
-  /^SF ENTERPRISES$/i,
-  /^Phone\s*:/i,
-  /^GSTIN\s*:/i,
-  /^CLOSING STOCK AS ON\b/i,
-  /^TOTAL$/i,
-  /MARG ERP/i,
-];
-
 /** Trailing size range, e.g. "(6X10)" or "(11X12)". */
 const SIZE_RE = /\(\s*(\d+X\d+)\s*\)\s*$/i;
 
@@ -41,14 +26,6 @@ function isHeaderRow(row) {
     String(row[2] ?? "").trim() === EXPECTED_HEADER[2] &&
     String(row[3] ?? "").trim() === EXPECTED_HEADER[3]
   );
-}
-
-/**
- * @param {string} text - trimmed single-cell line
- * @returns {boolean} true if this line is known report chrome rather than a brand group.
- */
-function isChromeText(text) {
-  return CHROME_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 /**
@@ -108,6 +85,13 @@ function parseClosingStock(buffer) {
   const data = xlsx.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
 
   let seenHeader = false;
+  // Tracks whether a data row has been seen since the most recent header row.
+  // The report reprints its page chrome (company name, date line, ...) after
+  // each page's data and before the next header; anything text-only seen in
+  // that zone is trailing chrome, not a new brand group, regardless of what
+  // it says - a brand group only ever appears directly under a header, before
+  // that page's first data row.
+  let dataSeenSinceHeader = false;
   let reportDate = null;
   let currentBrandGroup = null;
   const brandGroups = [];
@@ -117,12 +101,14 @@ function parseClosingStock(buffer) {
   for (const row of data) {
     if (isHeaderRow(row)) {
       seenHeader = true;
+      dataSeenSinceHeader = false;
       continue;
     }
 
     const first = row[0];
 
     if (typeof first === "number") {
+      dataSeenSinceHeader = true;
       const rawDescription = String(row[1] ?? "");
       const parsed = parseDescription(rawDescription);
 
@@ -184,8 +170,8 @@ function parseClosingStock(buffer) {
       }
     }
 
-    if (!seenHeader || isChromeText(text)) {
-      continue; // preamble before the first page header, or known report chrome
+    if (!seenHeader || dataSeenSinceHeader) {
+      continue; // opening preamble before any header, or this page's trailing chrome
     }
 
     currentBrandGroup = text;
