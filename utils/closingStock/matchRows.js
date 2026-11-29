@@ -126,6 +126,12 @@ function matchRows(rows, products) {
 
     let chosenProduct = null;
     let colorResult = null;
+    // True whenever chosenProduct is a placeholder picked only so the row can
+    // flow through the existing unresolvedColors machinery below (the admin
+    // picks the real target in the drawer) - never a genuine match. Keeps the
+    // brand check from accusing an arbitrary candidate of a mismatch that's
+    // really just an artefact of array order.
+    let isPlaceholder = false;
 
     if (topCount === 1 && maxScore > 0) {
       chosenProduct = candidates[scores.indexOf(maxScore)];
@@ -146,8 +152,10 @@ function matchRows(rows, products) {
         //     colour -> a genuine size gap.
         //   - some candidate's size range overlaps, but none own the colour
         //     -> a colour gap, reported like any other unresolved colour.
-        //   - otherwise (both overlap and own, or neither) -> genuinely
-        //     ambiguous between duplicate documents.
+        //   - otherwise (both overlap and own, or neither), with two or more
+        //     candidate documents -> genuinely ambiguous between duplicates.
+        //   - otherwise, but there's only one candidate document -> nothing
+        //     to be ambiguous between; still a colour gap.
         const anyOverlap = maxScore > 0;
         const anyOwner = owners.length > 0;
 
@@ -157,11 +165,14 @@ function matchRows(rows, products) {
           continue;
         }
 
-        if (anyOverlap && !anyOwner) {
-          // Size isn't the problem here, colour is. Fall through to the
-          // existing unresolvedColors handling below, using the first
-          // candidate - the admin picks the real target in the drawer.
+        if ((anyOverlap && !anyOwner) || candidates.length === 1) {
+          // Size isn't the (only) problem here, colour is - and with a
+          // single candidate document there's no duplicate to be ambiguous
+          // between anyway. Fall through to the existing unresolvedColors
+          // handling below, using the first candidate - the admin picks the
+          // real target in the drawer.
           chosenProduct = candidates[0];
+          isPlaceholder = true;
         } else {
           blockedRows.push({
             article: row.article,
@@ -176,7 +187,7 @@ function matchRows(rows, products) {
       }
     }
 
-    if (normalizeBrand(chosenProduct.brand) !== normalizeBrand(row.brandGroup)) {
+    if (!isPlaceholder && normalizeBrand(chosenProduct.brand) !== normalizeBrand(row.brandGroup)) {
       warnings.push({
         type: "brand-mismatch",
         productId: chosenProduct._id,

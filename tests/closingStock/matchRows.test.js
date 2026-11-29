@@ -134,6 +134,50 @@ it("REVIEW FOCUS 1: a reclassified row still blocks its article from the sweep",
   expect([...out.sweepable]).toEqual([]);         // line 2 still counts as unresolved
 });
 
+it("REVIEW FOCUS 2: a blocked row still blocks its article from the sweep", () => {
+  const products = [
+    prod({ id: "x", article: "W2", sizes: ["1x5"], colors: { SBRN: [] } }),
+    prod({ id: "y", article: "W2", sizes: ["6x10"], colors: { SBRN: [] } }),
+  ];
+  const out = matchRows([
+    row({ lineNo: 1, article: "W2", colorCode: "SBRN", size: "1X5", qty: 5 }),
+    row({ lineNo: 2, article: "W2", colorCode: "ZZZZ", size: "11X12", qty: 5 }),
+  ], products);
+  expect(out.blockedRows).toHaveLength(1);        // line 2: no overlap, no owner, two candidates
+  expect([...out.sweepable]).toEqual([]);         // line 2 still counts as unresolved
+});
+
+it("REVIEW FOCUS 3: a genuine size-gap row still blocks its article from the sweep", () => {
+  const products = [
+    prod({ id: "x", article: "W3", sizes: ["1x5"], colors: { SBRN: [] } }),
+    prod({ id: "y", article: "W3", sizes: ["6x10"], colors: { SBRN: [] } }),
+  ];
+  const out = matchRows([
+    row({ lineNo: 1, article: "W3", colorCode: "SBRN", size: "1X5", qty: 5 }),
+    row({ lineNo: 2, article: "W3", colorCode: "SBRN", size: "11X12", qty: 5 }),
+  ], products);
+  expect(out.warnings.filter((w) => w.type === "no-size-overlap")).toHaveLength(1); // line 2
+  expect([...out.sweepable]).toEqual([]);         // line 2 still counts as unresolved
+});
+
+it("reports a single-candidate row with no size overlap and no colour match as unresolved, not blocked", () => {
+  const products = [prod({ id: "x", article: "W4", sizes: ["6x10"], colors: { SBRN: [] } })];
+  const out = matchRows([row({ article: "W4", colorCode: "ZZZZ", size: "11X12", qty: 5 })], products);
+  expect(out.unresolvedColors).toHaveLength(1);
+  expect(out.unresolvedColors[0]).toMatchObject({ article: "W4", colorCode: "ZZZZ" });
+  expect(out.blockedRows).toHaveLength(0);
+});
+
+it("does not accuse the placeholder candidate of a brand mismatch when colour is unresolved", () => {
+  const products = [
+    prod({ id: "x", article: "W5", sizes: ["6x10"], colors: { SBRN: [] }, brand: "WalkaroO" }),
+    prod({ id: "y", article: "W5", sizes: ["6x10"], colors: { DBRN: [] }, brand: "VEEKESY" }),
+  ];
+  const out = matchRows([row({ article: "W5", colorCode: "BKGY", size: "6X10", qty: 5, brandGroup: "VEEKESY" })], products);
+  expect(out.unresolvedColors).toHaveLength(1);
+  expect(out.warnings.filter((w) => w.type === "brand-mismatch")).toHaveLength(0);
+});
+
 it("keeps sweepable, matched productId and unresolvedColors productId as plain strings even when given object ids", () => {
   class FakeObjectId {
     constructor(value) { this.value = value; }
