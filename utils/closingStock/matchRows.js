@@ -71,7 +71,7 @@ function stripMarkers(description) {
  *
  * @param {Array<object>} rows - parsed closing-stock rows (see parseClosingStock.js).
  * @param {Array<object>} products - catalog products with `_id`, `article`, `brand`, `itemSet`, `colors`.
- * @returns {{ matched: object[], unmatchedArticles: object[], unresolvedColors: object[], sweepable: Set, warnings: object[] }}
+ * @returns {{ matched: object[], unmatchedArticles: object[], unresolvedColors: object[], blockedRows: object[], sweepable: Set, warnings: object[] }}
  */
 function matchRows(rows, products) {
   const byArticle = new Map();
@@ -84,6 +84,7 @@ function matchRows(rows, products) {
   const matched = new Map();
   const unmatchedArticles = new Map();
   const unresolvedColors = new Map();
+  const blockedRows = [];
   const warnings = [];
   const articleRowCounts = new Map();
   const matchedDescriptors = new Map();
@@ -125,7 +126,6 @@ function matchRows(rows, products) {
 
     let chosenProduct = null;
     let colorResult = null;
-    let ambiguous = false;
 
     if (topCount === 1 && maxScore > 0) {
       chosenProduct = candidates[scores.indexOf(maxScore)];
@@ -140,14 +140,40 @@ function matchRows(rows, products) {
         chosenProduct = owners[0].product;
         colorResult = owners[0].result;
       } else {
-        ambiguous = true;
-      }
-    }
+        // Neither a unique size winner nor a unique colour owner. Classify by
+        // the real cause instead of lumping everything under one label:
+        //   - no candidate's size range overlaps, but (one or more) own the
+        //     colour -> a genuine size gap.
+        //   - some candidate's size range overlaps, but none own the colour
+        //     -> a colour gap, reported like any other unresolved colour.
+        //   - otherwise (both overlap and own, or neither) -> genuinely
+        //     ambiguous between duplicate documents.
+        const anyOverlap = maxScore > 0;
+        const anyOwner = owners.length > 0;
 
-    if (ambiguous) {
-      warnings.push({ type: "no-size-overlap", lineNo: row.lineNo, article: row.article, colorCode: row.colorCode, size: row.size });
-      bumpArticleCount(normArticle, false);
-      continue;
+        if (!anyOverlap && anyOwner) {
+          warnings.push({ type: "no-size-overlap", lineNo: row.lineNo, article: row.article, colorCode: row.colorCode, size: row.size });
+          bumpArticleCount(normArticle, false);
+          continue;
+        }
+
+        if (anyOverlap && !anyOwner) {
+          // Size isn't the problem here, colour is. Fall through to the
+          // existing unresolvedColors handling below, using the first
+          // candidate - the admin picks the real target in the drawer.
+          chosenProduct = candidates[0];
+        } else {
+          blockedRows.push({
+            article: row.article,
+            colorCode: row.colorCode,
+            size: row.size,
+            lineNo: row.lineNo,
+            candidateProductIds: candidates.map((candidate) => String(candidate._id)),
+          });
+          bumpArticleCount(normArticle, false);
+          continue;
+        }
+      }
     }
 
     if (normalizeBrand(chosenProduct.brand) !== normalizeBrand(row.brandGroup)) {
@@ -248,6 +274,7 @@ function matchRows(rows, products) {
     matched: [...matched.values()],
     unmatchedArticles: [...unmatchedArticles.values()],
     unresolvedColors: [...unresolvedColors.values()],
+    blockedRows,
     sweepable,
     warnings,
   };

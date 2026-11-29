@@ -81,6 +81,59 @@ it("warns of a marker collision when the same product+colour is hit by rows whos
   expect(warning.descriptions).toEqual(["WGR 53248 BURG (6X10)", "WGR 53248 BURG(R) (6X10)"]);
 });
 
+// NOTE: every one of these needs TWO candidate documents. With a single
+// candidate the row never reaches the branch being split: one candidate whose
+// size overlaps is chosen outright, and one that owns the colour is chosen by
+// the existing colour fallback. Only a multi-document article reaches it —
+// which is also why all 36 real rows sit on duplicated articles.
+
+it("reports a genuine size gap as no-size-overlap", () => {
+  const products = [
+    prod({ id: "x", article: "W1", sizes: ["1x5"], colors: { SBRN: [] } }),
+    prod({ id: "y", article: "W1", sizes: ["6x10"], colors: { SBRN: [] } }),
+  ];
+  const out = matchRows([row({ article: "W1", colorCode: "SBRN", size: "11X12", qty: 24 })], products);
+  expect(out.warnings.filter((w) => w.type === "no-size-overlap")).toHaveLength(1);
+  expect(out.blockedRows).toHaveLength(0);
+  expect(out.unresolvedColors).toHaveLength(0);
+});
+
+it("reports a colour no candidate owns as an unresolved colour, not a size problem", () => {
+  const products = [
+    prod({ id: "x", article: "W1", sizes: ["6x10"], colors: { SBRN: [] } }),
+    prod({ id: "y", article: "W1", sizes: ["6x10"], colors: { DBRN: [] } }),
+  ];
+  const out = matchRows([row({ article: "W1", colorCode: "BKGY", size: "6X10", qty: 5 })], products);
+  expect(out.unresolvedColors).toHaveLength(1);
+  expect(out.unresolvedColors[0]).toMatchObject({ article: "W1", colorCode: "BKGY" });
+  expect(out.warnings.filter((w) => w.type === "no-size-overlap")).toHaveLength(0);
+  expect(out.blockedRows).toHaveLength(0);
+});
+
+it("reports a row ambiguous between duplicate documents as blocked", () => {
+  const products = [
+    prod({ id: "x", article: "W1", sizes: ["6x10"], colors: { SBRN: [] } }),
+    prod({ id: "y", article: "W1", sizes: ["6x10"], colors: { SBRN: [] } }),
+  ];
+  const out = matchRows([row({ article: "W1", colorCode: "SBRN", size: "6X10", qty: 5 })], products);
+  expect(out.blockedRows).toHaveLength(1);
+  expect(out.blockedRows[0].candidateProductIds).toEqual(["x", "y"]);
+  expect(out.matched).toHaveLength(0);
+});
+
+it("REVIEW FOCUS 1: a reclassified row still blocks its article from the sweep", () => {
+  const products = [
+    prod({ id: "x", article: "W1", sizes: ["6x10"], colors: { SBRN: [] } }),
+    prod({ id: "y", article: "W1", sizes: ["6x10"], colors: { DBRN: [] } }),
+  ];
+  const out = matchRows([
+    row({ lineNo: 1, article: "W1", colorCode: "SBRN", size: "6X10", qty: 5 }),
+    row({ lineNo: 2, article: "W1", colorCode: "BKGY", size: "6X10", qty: 5 }),
+  ], products);
+  expect(out.unresolvedColors).toHaveLength(1);   // line 2 reclassified
+  expect([...out.sweepable]).toEqual([]);         // line 2 still counts as unresolved
+});
+
 it("keeps sweepable, matched productId and unresolvedColors productId as plain strings even when given object ids", () => {
   class FakeObjectId {
     constructor(value) { this.value = value; }
