@@ -77,7 +77,7 @@ const previewStockImport = async (req, res) => {
     matched,
     unmatchedArticles,
     unresolvedColors,
-    blockedRows = [],
+    blockedRows,
     sweepable,
     warnings: matchWarnings,
   } = matchRows(rows, matchInput);
@@ -211,7 +211,7 @@ const applyStockImport = async (req, res) => {
     matched,
     unmatchedArticles,
     unresolvedColors,
-    blockedRows = [],
+    blockedRows,
     sweepable,
     warnings: matchWarnings,
   } = matchRows(rows, matchInput);

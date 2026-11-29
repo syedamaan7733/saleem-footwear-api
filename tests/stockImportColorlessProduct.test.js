@@ -53,6 +53,7 @@ describe("apply: a product with no colour keys", () => {
       matched: [],
       unmatchedArticles: [],
       unresolvedColors: [],
+      blockedRows: [],
       sweepable: new Set([String(p._id)]),
       warnings: [],
     });
