@@ -178,7 +178,7 @@ function matchRows(rows, products) {
           // between anyway. Fall through to the existing unresolvedColors
           // handling below, using the first candidate - the admin picks the
           // real target in the drawer.
-          chosenProduct = candidates[0];
+          chosenProduct = candidates[scores.indexOf(maxScore)];
           isPlaceholder = true;
         } else {
           blockedRows.push({

@@ -81,6 +81,7 @@ const stockImportRunSchema = new mongoose.Schema({
     matched: Number,
     unmatchedArticles: Number,
     unresolvedColors: Number,
+    blockedRows: Number,
     swept: Number,
   },
   changes: {
