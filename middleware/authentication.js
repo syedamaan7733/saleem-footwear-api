@@ -48,4 +48,21 @@ const authorizePermission = (...roles) => {
   };
 };
 
-module.exports = { authenticateUser, authorizePermission };
+/**
+ * Attach req.user when a valid token is sent, but never reject the request.
+ * Lets public endpoints unlock extra (admin-only) behaviour for signed-in staff.
+ */
+const optionalAuth = (req, res, next) => {
+  const token = req.headers["authorization"]?.split(" ")[1] || req.cookies?.access_token;
+  if (token) {
+    try {
+      const { name, userId, role } = isTokenValid({ token });
+      req.user = { name, userId, role };
+    } catch {
+      // Invalid/expired token on a public route: treat as anonymous.
+    }
+  }
+  next();
+};
+
+module.exports = { authenticateUser, authorizePermission, optionalAuth };

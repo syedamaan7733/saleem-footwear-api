@@ -3,6 +3,13 @@ const { StatusCodes } = require("http-status-codes");
 const CustomError = require("../errors");
 const { resolveProductSort } = require("../utils/productSort");
 const { CANONICAL, buildGenderFilter } = require("../utils/normalizeGender");
+const xlsx = require("xlsx");
+const {
+  buildProductFilter,
+  totalQtyOf,
+  TOTAL_QTY_EXPR,
+} = require("../utils/productFilters");
+const { buildProductWorkbook } = require("../utils/productExport");
 
 const GENDER_LABELS = {
   male: "Men's",
@@ -29,50 +36,63 @@ const createProduct = async (req, res) => {
 
 //   res.status(StatusCodes.OK).json({ count: products.length, products });
 // };
-const getAllProducts = async (req, res) => {
-  const {
-    page = 1,
-    limit = 10,
-    category,
-    gender,
-    brand,
-    material,
-    inStock,
-    search,
-    sortBy,
-    sortOrder,
-  } = req.query;
+const LIST_FIELDS =
+  "brand colors inStock price images itemSet colorsStock material category gender article createdAt";
 
-  const pageNumber = parseInt(page, 10);
-  const limitNumber = parseInt(limit, 10);
-  const skip = (pageNumber - 1) * limitNumber;
+const isAdminRequest = (req) => req.user?.role === "admin";
 
-  const filter = {};
-  if (category) filter.category = category;
-  if (gender) filter.gender = gender;
-  if (brand) filter.brand = new RegExp(brand, "i");
-  if (material) filter.material = material;
-  if (inStock === "true" || inStock === "1") filter.inStock = true;
-  if (inStock === "false" || inStock === "0") filter.inStock = false;
-
-  // Free-text search across the fields admins look up (article/brand/category).
-  const term = typeof search === "string" ? search.trim() : "";
-  if (term) {
-    const rx = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    filter.$or = [{ article: rx }, { brand: rx }, { category: rx }];
+/**
+ * Find products for a filter + sort, returned in sort order. Sorting by total
+ * stock quantity needs a computed field, so that path ranks ids with an
+ * aggregation and then loads the documents (keeping Mongoose serialisation
+ * identical to the normal path).
+ */
+async function findProducts(filter, { sortBy, sortOrder, skip = 0, limit }) {
+  if (sortBy === "stockQty") {
+    const direction = sortOrder === "asc" ? 1 : -1;
+    const pipeline = [
+      { $match: filter },
+      { $addFields: { _totalQty: TOTAL_QTY_EXPR } },
+      { $sort: { _totalQty: direction, createdAt: -1 } },
+      { $skip: skip },
+    ];
+    if (limit) pipeline.push({ $limit: limit });
+    pipeline.push({ $project: { _id: 1 } });
+    const ranked = await Product.aggregate(pipeline);
+    const ids = ranked.map((r) => r._id);
+    const docs = await Product.find({ _id: { $in: ids } }).select(LIST_FIELDS);
+    const byId = new Map(docs.map((d) => [String(d._id), d]));
+    return ids.map((id) => byId.get(String(id))).filter(Boolean);
   }
 
-  const sort = resolveProductSort(sortBy, sortOrder);
+  let query = Product.find(filter)
+    .sort(resolveProductSort(sortBy, sortOrder))
+    .select(LIST_FIELDS)
+    .skip(skip);
+  if (limit) query = query.limit(limit);
+  return query;
+}
 
-  const products = await Product.find(filter)
-    .sort(sort)
-    .select(
-      "brand colors inStock price images itemSet colorsStock material category gender article createdAt"
-    )
-    .skip(skip)
-    .limit(limitNumber);
+const getAllProducts = async (req, res) => {
+  const { page = 1, limit = 10, sortOrder } = req.query;
+  const isAdmin = isAdminRequest(req);
 
-  const totalProducts = await Product.countDocuments(filter);
+  const pageNumber = Math.max(parseInt(page, 10) || 1, 1);
+  const limitNumber = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 200);
+  const skip = (pageNumber - 1) * limitNumber;
+
+  const filter = buildProductFilter(req.query, { isAdmin });
+  // Quantity sorting is admin-only; everyone else falls back to newest-first.
+  const sortBy = req.query.sortBy === "stockQty" && !isAdmin ? undefined : req.query.sortBy;
+
+  const [docs, totalProducts] = await Promise.all([
+    findProducts(filter, { sortBy, sortOrder, skip, limit: limitNumber }),
+    Product.countDocuments(filter),
+  ]);
+
+  const products = isAdmin
+    ? docs.map((d) => ({ ...d.toJSON(), totalQty: totalQtyOf(d) }))
+    : docs;
 
   res.status(StatusCodes.OK).json({
     count: products.length,
@@ -81,6 +101,57 @@ const getAllProducts = async (req, res) => {
     currentPage: pageNumber,
     products,
   });
+};
+
+/**
+ * Distinct values for the product filter UI, in one round trip.
+ * @route GET /api/v1/products/filters
+ */
+const getFilterOptions = async (req, res) => {
+  const [categories, brands, materials] = await Promise.all([
+    Product.distinct("category"),
+    Product.distinct("brand"),
+    Product.distinct("material"),
+  ]);
+  const clean = (list) =>
+    list
+      .filter((v) => typeof v === "string" && v.trim())
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+
+  res.status(StatusCodes.OK).json({
+    categories: clean(categories),
+    brands: clean(brands),
+    materials: clean(materials),
+    genders: CANONICAL.map((id) => ({ id, label: GENDER_LABELS[id] ?? id })),
+  });
+};
+
+/**
+ * Export the (filtered) product list as an .xlsx workbook. Admin only.
+ * Accepts the same filter/sort params as GET /products, but ignores paging so
+ * the sheet always contains every matching product.
+ *
+ * Sheets:
+ *  - "Products": one row per product with total qty
+ *  - "Stock":    one row per product x colour x size
+ */
+const exportProducts = async (req, res) => {
+  const filter = buildProductFilter(req.query, { isAdmin: true });
+  const products = await findProducts(filter, {
+    sortBy: req.query.sortBy,
+    sortOrder: req.query.sortOrder,
+  });
+
+  const workbook = buildProductWorkbook(products);
+  const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader(
+    "Content-Type",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  );
+  res.setHeader("Content-Disposition", `attachment; filename="products-${stamp}.xlsx"`);
+  res.status(StatusCodes.OK).send(buffer);
 };
 
 const getSingleProduct = async (req, res) => {
@@ -471,6 +542,8 @@ const searchMaterial = async (req, res) => {
 module.exports = {
   createProduct,
   getAllProducts,
+  exportProducts,
+  getFilterOptions,
   getSingleProduct,
   updateProduct,
   deleteProduct,

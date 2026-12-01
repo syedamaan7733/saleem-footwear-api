@@ -3,6 +3,8 @@ const router = require("express").Router();
 const {
   createProduct,
   getAllProducts,
+  exportProducts,
+  getFilterOptions,
   getSingleProduct,
   updateProduct,
   deleteProduct,
@@ -14,6 +16,7 @@ const {
 const {
   authenticateUser,
   authorizePermission,
+  optionalAuth,
 } = require("../middleware/authentication");
 
 /**
@@ -26,9 +29,14 @@ const {
 router
   .route("/")
   .post([authenticateUser, authorizePermission("admin")], createProduct)
-  .get(getAllProducts);
+  // Public, but signed-in admins unlock qty filters/sorting (optionalAuth).
+  .get(optionalAuth, getAllProducts);
 
 // Filter routes (must come before /:id to avoid conflicts)
+router.route("/filters").get(getFilterOptions);
+router
+  .route("/export")
+  .get([authenticateUser, authorizePermission("admin")], exportProducts);
 router.route("/brands").get(searchBrand);
 router.route("/materials").get(searchMaterial);
 router.route("/article").get(searchArticle);
