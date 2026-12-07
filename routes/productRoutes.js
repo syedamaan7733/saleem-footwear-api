@@ -5,6 +5,7 @@ const {
   getAllProducts,
   exportProducts,
   getFilterOptions,
+  getBrandShowcase,
   getSingleProduct,
   updateProduct,
   deleteProduct,
@@ -34,6 +35,7 @@ router
 
 // Filter routes (must come before /:id to avoid conflicts)
 router.route("/filters").get(getFilterOptions);
+router.route("/brand-showcase").get(getBrandShowcase);
 router
   .route("/export")
   .get([authenticateUser, authorizePermission("admin")], exportProducts);

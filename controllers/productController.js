@@ -113,10 +113,19 @@ const getFilterOptions = async (req, res) => {
     Product.distinct("brand"),
     Product.distinct("material"),
   ]);
-  const clean = (list) =>
-    list
-      .filter((v) => typeof v === "string" && v.trim())
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  // Trim, drop blanks, and collapse case variants ("PARAGON" / "Paragon") —
+  // the brand filter is case-insensitive, so one entry per brand is enough.
+  const clean = (list) => {
+    const seen = new Map();
+    for (const v of list) {
+      if (typeof v !== "string" || !v.trim()) continue;
+      const key = v.trim().toLowerCase();
+      if (!seen.has(key)) seen.set(key, v.trim());
+    }
+    return [...seen.values()].sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: "base" })
+    );
+  };
 
   res.status(StatusCodes.OK).json({
     categories: clean(categories),
@@ -124,6 +133,32 @@ const getFilterOptions = async (req, res) => {
     materials: clean(materials),
     genders: CANONICAL.map((id) => ({ id, label: GENDER_LABELS[id] ?? id })),
   });
+};
+
+/**
+ * Brands for the storefront "Shop by brand" section: one entry per brand
+ * (case-insensitive), with product counts and the newest product's image.
+ * @route GET /api/v1/products/brand-showcase
+ */
+const getBrandShowcase = async (req, res) => {
+  const rows = await Product.aggregate([
+    { $match: { brand: { $type: "string", $ne: "" } } },
+    { $sort: { createdAt: -1 } },
+    {
+      $group: {
+        _id: { $toLower: { $trim: { input: "$brand" } } },
+        brand: { $first: { $trim: { input: "$brand" } } },
+        image: { $first: { $arrayElemAt: ["$images", 0] } },
+        count: { $sum: 1 },
+        inStock: { $sum: { $cond: [{ $eq: ["$inStock", false] }, 0, 1] } },
+      },
+    },
+    { $match: { _id: { $ne: "" } } },
+    { $sort: { count: -1, brand: 1 } },
+    { $project: { _id: 0, brand: 1, image: 1, count: 1, inStock: 1 } },
+  ]);
+
+  res.status(StatusCodes.OK).json({ count: rows.length, brands: rows });
 };
 
 /**
@@ -544,6 +579,7 @@ module.exports = {
   getAllProducts,
   exportProducts,
   getFilterOptions,
+  getBrandShowcase,
   getSingleProduct,
   updateProduct,
   deleteProduct,

@@ -124,6 +124,32 @@ describe("GET /products/filters", () => {
   });
 });
 
+describe("brand listings collapse case variants", () => {
+  beforeEach(async () => {
+    await seed();
+    await Product.create(makeProduct({ brand: "NIKE", article: "AM90", inStock: false }));
+  });
+
+  it("GET /products/filters lists each brand once", async () => {
+    const res = await request(app).get("/api/v1/products/filters");
+    expect(res.body.brands.map((b) => b.toLowerCase())).toEqual(["adidas", "bata", "nike"]);
+  });
+
+  it("GET /products/brand-showcase groups brands with counts and an image", async () => {
+    const res = await request(app).get("/api/v1/products/brand-showcase");
+    expect(res.status).toBe(200);
+    const nike = res.body.brands.find((b) => b.brand.toLowerCase() === "nike");
+    expect(nike).toMatchObject({ count: 2, inStock: 1 });
+    expect(res.body.brands[0].brand.toLowerCase()).toBe("nike"); // most products first
+    expect(res.body.brands).toHaveLength(3);
+  });
+
+  it("brand filter matches every case variant", async () => {
+    const res = await request(app).get("/api/v1/products?brand=Nike");
+    expect(res.body.totalProducts).toBe(2);
+  });
+});
+
 describe("GET /products/export", () => {
   beforeEach(seed);
 
