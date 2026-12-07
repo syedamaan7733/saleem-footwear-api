@@ -3,6 +3,7 @@ const { StatusCodes } = require("http-status-codes");
 const Order = require("../models/Order");
 const Cart = require("../models/Cart");
 const User = require("../models/User");
+const { repriceCart } = require("../utils/pricing");
 
 function resolveDelivery(user, body) {
   const useShop =
@@ -56,6 +57,10 @@ const createOrder = async (req, res) => {
     if (!cart || cart.items.length === 0) {
       throw new CustomError.NotFoundError("Cart is empty or not found", 404);
     }
+
+    // Charge current prices (per pair x 6 per set), not whatever was stored
+    // when the items were added.
+    repriceCart(cart);
 
     const delivery = resolveDelivery(user, req.body);
 

@@ -3,7 +3,7 @@ const CartItem = require("../models/CartItem");
 const Product = require("../models/Product");
 const CustomError = require("../errors");
 const { StatusCodes } = require("http-status-codes");
-const { logIn } = require("./authControllers");
+const { linePrice, repriceCart } = require("../utils/pricing");
 
 const addToCart = async (req, res) => {
   const { productId, quantity, itemSet, color } = req.body;
@@ -17,7 +17,8 @@ const addToCart = async (req, res) => {
       throw new CustomError.NotFoundError("Product not found");
     }
 
-    const price = product.price * quantity;
+    // quantity = number of sets; one set = 6 pairs, price is per pair.
+    const price = linePrice(product.price, quantity);
 
     let cart = await Cart.findOne({ userId });
 
@@ -74,6 +75,12 @@ const getCart = async (req, res) => {
       totalItems: 0,
     };
     return res.status(StatusCodes.OK).json({ data: cart });
+  }
+
+  // Keep line prices in step with current product prices and the
+  // "1 set = 6 pairs" rule (also heals carts priced under older rules).
+  if (repriceCart(cart)) {
+    await cart.save();
   }
 
   // Sort the items within the cart by the createdAt field
@@ -145,7 +152,7 @@ const updateCartItem = async (req, res) => {
         cart.items.pull(cartItemId);
       } else {
         cartItem.quantity = nextQty;
-        cartItem.price = product.price * nextQty;
+        cartItem.price = linePrice(product.price, nextQty);
       }
     }
     if (itemSet !== undefined) {
