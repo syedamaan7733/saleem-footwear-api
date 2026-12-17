@@ -1,4 +1,5 @@
 const Product = require("../models/Product");
+const BrandImage = require("../models/BrandImage");
 const { StatusCodes } = require("http-status-codes");
 const CustomError = require("../errors");
 const { resolveProductSort } = require("../utils/productSort");
@@ -155,10 +156,23 @@ const getBrandShowcase = async (req, res) => {
     },
     { $match: { _id: { $ne: "" } } },
     { $sort: { count: -1, brand: 1 } },
-    { $project: { _id: 0, brand: 1, image: 1, count: 1, inStock: 1 } },
+    { $project: { _id: 1, brand: 1, image: 1, count: 1, inStock: 1 } },
   ]);
 
-  res.status(StatusCodes.OK).json({ count: rows.length, brands: rows });
+  // An admin-configured brand image wins over the newest product's photo.
+  const custom = await BrandImage.find({}).select("key imageUrl").lean();
+  const customByKey = new Map(custom.map((c) => [c.key, c.imageUrl]));
+  const brands = rows.map(({ _id, ...row }) => {
+    const customImage = customByKey.get(_id);
+    return {
+      ...row,
+      image: customImage || row.image,
+      productImage: row.image,
+      hasCustomImage: Boolean(customImage),
+    };
+  });
+
+  res.status(StatusCodes.OK).json({ count: brands.length, brands });
 };
 
 /**

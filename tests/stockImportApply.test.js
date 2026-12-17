@@ -188,6 +188,38 @@ describe("POST /api/v1/stock-import/apply", () => {
     expect(after.inStock).toBe(false);
   });
 
+  it("marks a dash-stock colour and a colour at or below 6 pairs out of stock, keeping the real qty", async () => {
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "8889",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], BRN: ["b.jpg"], TAN: ["c.jpg"] },
+    });
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [1, "8889 BLK                (6X10)", "      -", "PR"],
+      [2, "8889 BRN                (6X10)", 6, "PR"],
+      [3, "8889 TAN                (6X10)", 7, "PR"],
+    ]);
+    xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
+    const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+    await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", buffer, "closing-stock-threshold.xlsx")
+      .expect(201);
+
+    const after = await Product.findById(p._id);
+    const byColor = Object.fromEntries(after.colorsStock.map((c) => [c.color, c]));
+    expect(byColor.BLK).toMatchObject({ qty: 0, inStock: false });
+    expect(byColor.BRN).toMatchObject({ qty: 6, inStock: false });
+    expect(byColor.TAN).toMatchObject({ qty: 7, inStock: true });
+    expect(after.inStock).toBe(true);
+  });
+
   it("does NOT sweep a sibling document whose rows never resolved to it", async () => {
     // Two products share article WGP53443. The file's only two rows for that
     // article (BLK qty 42, BRN qty 50) resolve against the first product's

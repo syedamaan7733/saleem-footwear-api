@@ -28,15 +28,24 @@ function isHeaderRow(row) {
   );
 }
 
+/** A "Total Stock" cell holding only dashes means the item has no stock. */
+const EMPTY_STOCK_RE = /^[-\u2010-\u2015\u2212]+$/;
+
 /**
  * Coerces a "Total Stock" cell to a number. Values arrive either as native
- * numbers or as whitespace-padded strings (e.g. "        -6").
+ * numbers or as whitespace-padded strings (e.g. "        -6"). A cell that is
+ * just a dash ("-") is MARG's way of printing zero, and reads as 0.
  * @param {unknown} raw
  * @returns {number}
  */
 function toQuantity(raw) {
   if (typeof raw === "number") return raw;
-  if (typeof raw === "string") return Number(raw.trim());
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    // MARG prints a dash (sometimes several, or a unicode dash) for zero stock.
+    if (EMPTY_STOCK_RE.test(text)) return 0;
+    return Number(text);
+  }
   return NaN;
 }
 

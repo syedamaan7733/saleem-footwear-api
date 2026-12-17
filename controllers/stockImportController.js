@@ -4,6 +4,7 @@ const Product = require("../models/Product");
 const StockImportRun = require("../models/StockImportRun");
 const parseClosingStock = require("../utils/closingStock/parseClosingStock");
 const matchRows = require("../utils/closingStock/matchRows");
+const { isCustomerInStock } = require("../utils/stockThreshold");
 
 /**
  * Merges a matched entry's row-level size breakdown (one entry per source
@@ -17,7 +18,7 @@ function mergeSizes(sizes) {
   return [...bySize.entries()].map(([size, qty]) => ({
     size,
     qty,
-    inStock: qty > 0,
+    inStock: isCustomerInStock(qty),
   }));
 }
 
@@ -94,7 +95,7 @@ const previewStockImport = async (req, res) => {
       before: currentStock(product, entry.colorKey),
       after: {
         qty: entry.qty,
-        inStock: entry.qty > 0,
+        inStock: isCustomerInStock(entry.qty),
         sizes: mergeSizes(entry.sizes),
       },
     };
@@ -270,7 +271,9 @@ const applyStockImport = async (req, res) => {
         const entry = productMatches.get(color);
         const sizes = mergeSizes(entry.sizes);
         const qty = entry.qty;
-        const inStock = qty > 0;
+        // At or below the customer threshold (6) the colour reads as out of
+        // stock on the storefront; the real qty is still stored for admins.
+        const inStock = isCustomerInStock(qty);
         changes.push({
           productId,
           article: entry.article,
