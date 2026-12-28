@@ -64,6 +64,7 @@ function buildPlan({ parsed, products, settings, choices }) {
     closeSizes = [],
     sizeNotInShop = [],
     sharedNumbers = [],
+    usedChoices,
     warnings: matchWarnings,
   } = matchRows(rows, products, { headings, choices });
 
@@ -161,6 +162,7 @@ function buildPlan({ parsed, products, settings, choices }) {
     closeSizes,
     sizeNotInShop,
     sharedNumbers,
+    usedChoices,
     warnings: [...parseWarnings, ...matchWarnings],
     fileCheck,
     counts: {

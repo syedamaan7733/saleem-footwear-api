@@ -2,8 +2,25 @@ const { StatusCodes } = require("http-status-codes");
 const CustomError = require("../errors");
 const Product = require("../models/Product");
 const StockImportRun = require("../models/StockImportRun");
+const StockImportProfile = require("../models/StockImportProfile");
+const StockImportChoice = require("../models/StockImportChoice");
+
+const SAMPLE_ROWS = 10;
+const SAMPLE_FAILURES = 5;
+const HEADER_CHOICES = 40;
 const parseClosingStock = require("../utils/closingStock/parseClosingStock");
 const buildPlan = require("../utils/closingStock/buildPlan");
+const { cellText, readSheets } = require("../utils/closingStock/detectLayout");
+const { normalizeArticle, brandFilter } = require("../utils/closingStock/catalog");
+const { normalizeText } = require("../utils/closingStock/choiceKey");
+const { readChoices, toLookup } = require("../utils/closingStock/importChoices");
+const {
+  listShopBrands,
+  readHeadings,
+  readSettings,
+  resolveSettings,
+  columnHeadersFor,
+} = require("../utils/closingStock/importSettings");
 
 function requireFile(req) {
   if (!req.file) {
@@ -32,14 +49,139 @@ function readWorkbook(read) {
 const loadProducts = () =>
   Product.find({}).select("article brand colors colorsStock itemSet").lean();
 
+/** Runs a check on client input whose errors are the client's to fix. */
+function checkInput(check) {
+  try {
+    return check();
+  } catch (error) {
+    throw new CustomError.BadRequestError(error.message);
+  }
+}
+
+/** Works out how to read the upload: sent settings, a saved profile, or detection. */
+async function readUpload(req, { allowGuess }) {
+  const buffer = requireFile(req);
+  const [products, profiles] = await Promise.all([
+    loadProducts(),
+    StockImportProfile.find({}).lean(),
+  ]);
+  const shopBrands = listShopBrands(products);
+  readWorkbook(() => readSheets(buffer));
+
+  const sent = req.body?.settings
+    ? checkInput(() =>
+        readSettings(JSON.parse(req.body.settings), buffer, shopBrands, { partial: allowGuess })
+      )
+    : undefined;
+  const resolved = readWorkbook(() =>
+    resolveSettings({ buffer, sent, products, profiles, shopBrands, allowGuess })
+  );
+  return { buffer, products, shopBrands, ...resolved };
+}
+
 /** Reads the upload and works out what it would change. Writes nothing. */
 async function planImport(req) {
-  const buffer = requireFile(req);
-  const settings = undefined;
+  const [{ buffer, products, settings }, choiceDocs] = await Promise.all([
+    readUpload(req, { allowGuess: false }),
+    StockImportChoice.find({}).lean(),
+  ]);
   const parsed = readWorkbook(() => parseClosingStock(buffer, settings));
-  const products = await loadProducts();
-  return { parsed, settings, plan: buildPlan({ parsed, products, settings }) };
+  const plan = buildPlan({ parsed, products, settings, choices: toLookup(choiceDocs) });
+  return { parsed, settings, plan, choiceDocs };
 }
+
+/** The remembered choices this file relied on, so a wrong one can be undone. */
+function listRemembered(usedChoices, docs) {
+  const used = { color: usedChoices.colors, closeSize: usedChoices.closeSizes };
+  return docs
+    .filter((doc) => used[doc.kind]?.has(doc.key))
+    .map(({ kind, parts, value }) => ({ kind, ...parts, value }));
+}
+
+/**
+ * POST /api/v1/stock-import/inspect
+ *
+ * Describes the upload's columns and shows how rows would be read with the
+ * sent or suggested settings. Writes nothing.
+ */
+const inspectStockImport = async (req, res) => {
+  const { buffer, products, shopBrands, settings, layout, headings } = await readUpload(req, {
+    allowGuess: true,
+  });
+  const report = { sample: [], readCount: 0, rowCount: 0, matchedRows: 0 };
+
+  if (headings.length > 0) {
+    const parsed = readWorkbook(() => parseClosingStock(buffer, settings));
+    const isAllowed = brandFilter(settings.headings);
+    const isInShop = (row) =>
+      products.some(
+        (product) =>
+          normalizeArticle(product.article) === normalizeArticle(row.article) &&
+          isAllowed(row.brandGroup, product)
+      );
+    const failed = parsed.warnings
+      .filter((warning) => warning.type === "unparseable-row")
+      .map(({ lineNo, description, detail }) => ({ lineNo, description, error: detail }));
+    const shownFailures = failed.slice(0, SAMPLE_FAILURES);
+    report.sample = [
+      ...shownFailures,
+      ...parsed.rows
+        .slice(0, SAMPLE_ROWS - shownFailures.length)
+        .map((row) => ({ ...row, inShop: isInShop(row) })),
+    ];
+    report.readCount = parsed.rows.length;
+    report.rowCount = parsed.rows.length + failed.length;
+    report.matchedRows = parsed.rows.filter(isInShop).length;
+  }
+
+  const { rows } = layout.sheets.find((sheet) => sheet.name === layout.sheet);
+  res.status(StatusCodes.OK).json({
+    sheets: layout.sheets.map((sheet) => sheet.name),
+    headers: layout.headers,
+    headerChoices: rows
+      .slice(0, HEADER_CHOICES)
+      .map((row, index) => ({ index, text: row.map(cellText).filter(Boolean).join(" | ") }))
+      .filter((choice) => choice.text),
+    headings,
+    settings,
+    shopBrands,
+    ...report,
+  });
+};
+
+/** PUT /api/v1/stock-import/profiles - remembers how each heading's files are read. */
+const saveProfiles = async (req, res) => {
+  const shopBrands = listShopBrands(await loadProducts());
+  const headings = checkInput(() => readHeadings(req.body?.settings?.headings, shopBrands));
+  const columnHeaders = columnHeadersFor(req.body.settings.columns, req.body.headers);
+
+  await Promise.all(
+    Object.entries(headings).map(([heading, { brands, articleMode }]) =>
+      StockImportProfile.updateOne(
+        { headingKey: normalizeText(heading) },
+        {
+          $set: { brands, articleMode, ...(columnHeaders && { columnHeaders }) },
+          ...(!columnHeaders && { $unset: { columnHeaders: 1 } }),
+        },
+        { upsert: true }
+      )
+    )
+  );
+  res.status(StatusCodes.OK).json({ saved: Object.keys(headings).length });
+};
+
+/** PUT /api/v1/stock-import/choices - remembers answers; a null value forgets one. */
+const saveChoices = async (req, res) => {
+  const choices = checkInput(() => readChoices(req.body?.choices));
+  await StockImportChoice.bulkWrite(
+    choices.map(({ kind, key, parts, value }) =>
+      value === null
+        ? { deleteOne: { filter: { kind, key } } }
+        : { updateOne: { filter: { kind, key }, update: { $set: { parts, value } }, upsert: true } }
+    )
+  );
+  res.status(StatusCodes.OK).json({ saved: choices.length });
+};
 
 /**
  * POST /api/v1/stock-import/preview
@@ -47,12 +189,14 @@ async function planImport(req) {
  * Reports exactly what an apply step would change. Writes nothing.
  */
 const previewStockImport = async (req, res) => {
-  const { parsed, plan } = await planImport(req);
-  const { changes, bulkOps, ...report } = plan;
+  const { parsed, settings, plan, choiceDocs } = await planImport(req);
+  const { changes, bulkOps, usedChoices, ...report } = plan;
 
   res.status(StatusCodes.OK).json({
     reportDate: parsed.reportDate,
     brandGroups: parsed.brandGroups,
+    settings,
+    remembered: listRemembered(usedChoices, choiceDocs),
     ...report,
     changes: changes.filter((change) => change.reason === "row"),
     wrongSize: changes.filter((change) => change.reason === "wrong-size"),
@@ -89,7 +233,11 @@ const applyStockImport = async (req, res) => {
     fileName: req.file.originalname,
     reportDate: parsed.reportDate,
     appliedBy: req.user.userId,
-    settings,
+    settings: {
+      ...settings,
+      // A list, because headings are file text and may not be valid field names.
+      headings: Object.entries(settings.headings).map(([heading, value]) => ({ heading, ...value })),
+    },
     counts,
     changes,
     warnings,
@@ -119,4 +267,10 @@ const applyStockImport = async (req, res) => {
   });
 };
 
-module.exports = { previewStockImport, applyStockImport };
+module.exports = {
+  inspectStockImport,
+  saveProfiles,
+  saveChoices,
+  previewStockImport,
+  applyStockImport,
+};

@@ -75,12 +75,17 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
     if (resolved) counts.resolved += 1;
   }
 
-  const colorOf = (row, product) =>
-    resolveColor(
+  const usedChoices = { colors: new Set(), closeSizes: new Set() };
+  const colorOf = (row, product) => {
+    const key = choiceKey(product.brand, row.colorCode);
+    const result = resolveColor(
       row.colorCode,
       Object.keys(product.colors || {}),
-      choices.colors?.[choiceKey(product.brand, row.colorCode)]
+      choices.colors?.[key]
     );
+    if (result.via === "remembered") usedChoices.colors.add(key);
+    return result;
+  };
 
   function addUnmatched(row, article) {
     const normArticle = normalizeArticle(article);
@@ -189,7 +194,10 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
       continue;
     }
 
-    if (isClose && !choices.closeSizes?.[closeSizeKey(chosenProduct._id, row.size)]) {
+    const closeKey = isClose && closeSizeKey(chosenProduct._id, row.size);
+    if (isClose && choices.closeSizes?.[closeKey]) {
+      usedChoices.closeSizes.add(closeKey);
+    } else if (isClose) {
       closeSizes.push({
         productId: String(chosenProduct._id),
         article: chosenProduct.article,
@@ -272,6 +280,7 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
     closeSizes,
     sizeNotInShop,
     sharedNumbers,
+    usedChoices,
     sweepable,
     warnings,
   };

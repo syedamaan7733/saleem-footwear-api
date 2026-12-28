@@ -143,7 +143,14 @@ function parseClosingStock(buffer, settings) {
     const qty = toQuantity(row[columns.qty]);
     const cause = parsed.error || (Number.isNaN(qty) ? "bad-quantity" : null);
     if (cause) {
-      warnings.push({ type: "unparseable-row", cause, lineNo, description, detail: CAUSE_TEXT[cause] });
+      warnings.push({
+        type: "unparseable-row",
+        cause,
+        lineNo,
+        description,
+        brandGroup: currentBrandGroup,
+        detail: CAUSE_TEXT[cause],
+      });
       return;
     }
 

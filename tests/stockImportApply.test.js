@@ -130,6 +130,7 @@ describe("POST /api/v1/stock-import/apply", () => {
     const workbook = xlsx.utils.book_new();
     const sheet = xlsx.utils.aoa_to_sheet([
       ["S.No.", "Description", "Total Stock", "Unit"],
+      ["WALKAROO", "", "", ""],
       [1, "9999 BLK                (6X10)", 7, "PR"],
       [2, "9999 BLK NO TRAILING SIZE", 3, "PR"],
     ]);
@@ -172,6 +173,7 @@ describe("POST /api/v1/stock-import/apply", () => {
     const workbook = xlsx.utils.book_new();
     const sheet = xlsx.utils.aoa_to_sheet([
       ["S.No.", "Description", "Total Stock", "Unit"],
+      ["WALKAROO", "", "", ""],
       [1, "8888 BLK                (6X10)", 0, "PR"],
     ]);
     xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
@@ -199,6 +201,7 @@ describe("POST /api/v1/stock-import/apply", () => {
     const workbook = xlsx.utils.book_new();
     const sheet = xlsx.utils.aoa_to_sheet([
       ["S.No.", "Description", "Total Stock", "Unit"],
+      ["WALKAROO", "", "", ""],
       [1, "8889 BLK                (6X10)", "      -", "PR"],
       [2, "8889 BRN                (6X10)", 6, "PR"],
       [3, "8889 TAN                (6X10)", 7, "PR"],

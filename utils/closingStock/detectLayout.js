@@ -17,15 +17,21 @@ const cellText = (cell) => String(cell ?? "").trim();
 const isStandardHeader = (row) =>
   STANDARD_HEADER.every((text, index) => cellText(row?.[index]) === text);
 
-/** @returns {Array<{name: string, rows: unknown[][]}>} every sheet, rows starting at the sheet's first row. */
+/** One request reads the same upload several times; parse the workbook once. */
+const sheetCache = new WeakMap();
+
+/** @returns {Array<{name: string, rows: unknown[][]}>} every sheet, from its first row. */
 function readSheets(buffer) {
+  if (sheetCache.has(buffer)) return sheetCache.get(buffer);
   const workbook = xlsx.read(buffer, { type: "buffer" });
-  return workbook.SheetNames.map((name) => ({
+  const sheets = workbook.SheetNames.map((name) => ({
     name,
     rows: xlsx.utils.sheet_to_json(workbook.Sheets[name], {
       header: 1, raw: true, defval: "", range: 0, blankrows: true,
     }),
   }));
+  sheetCache.set(buffer, sheets);
+  return sheets;
 }
 
 /** Column guesses from header words. Article text usually carries colour and size too. */
