@@ -95,3 +95,37 @@ describe("detectLayout", () => {
       headerRow: 0, columns: { article: null, color: null, size: null, qty: null },
     }));
 });
+
+describe("rows that would otherwise vanish", () => {
+  const standard = ["S.No.", "Description", "Total Stock", "Unit"];
+  it("reads a row whose serial number is blank", () => {
+    const out = parseClosingStock(book([standard, [1, "1225 BLK (6X10)", 5, "PAIR"], ["", "1225 BRN (6X10)", 33, "PAIR"]]));
+    expect(out.rows.map((r) => [r.colorCode, r.qty])).toEqual([["BLK", 5], ["BRN", 33]]);
+  });
+  it("reads serial numbers written as text", () => {
+    const out = parseClosingStock(book([standard, ["1.", "1225 BLK (6X10)", 5, "PAIR"], ["A2", "1225 BRN (6X10)", 6, "PAIR"]]));
+    expect(out.rows).toHaveLength(2);
+  });
+  it("reports a quantity with no article", () => {
+    const settings = { sheet: "Stock", headerRow: 0, columns: { article: 0, color: 1, size: 2, qty: 3 }, headings: {} };
+    const out = parseClosingStock(book([["Item", "Shade", "Size", "Pairs"], ["1225", "BLK", "6X10", 5], ["", "BRN", "6X10", 33]]), settings);
+    expect(out.rows).toHaveLength(1);
+    expect(out.warnings).toEqual([expect.objectContaining({ type: "unparseable-row", cause: "no-article" })]);
+  });
+  it("still ignores totals", () => {
+    const out = parseClosingStock(book([standard, [1, "1225 BLK (6X10)", 5, "PAIR"], ["", "Sub Total", 5, ""], ["", "TOTAL", 5, ""]]));
+    expect(out.warnings).toEqual([]);
+  });
+});
+
+it("starts a new brand at a heading further down the page", () => {
+  const out = parseClosingStock(book([
+    ["S.No.", "Description", "Total Stock", "Unit"],
+    ["PARAGON POLYMERS", "", "", ""],
+    [1, "1225 BLK (6X10)", 19, "PAIR"],
+    ["EEKEN", "", "", ""],
+    [2, "1225 BLK (6X10)", 7, "PAIR"],
+  ]));
+  expect(out.brandGroups).toEqual(["PARAGON POLYMERS", "EEKEN"]);
+  expect(out.rows.map((r) => r.brandGroup)).toEqual(["PARAGON POLYMERS", "EEKEN"]);
+});

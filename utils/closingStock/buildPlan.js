@@ -1,6 +1,6 @@
 const matchRows = require("./matchRows");
 const { normalizeArticle, productSizes, brandFilter } = require("./catalog");
-const { parseSizes, sizeFit } = require("./sizeRange");
+const { parseSizes, sizeFit, sizeLabel } = require("./sizeRange");
 const { isCustomerInStock } = require("../stockThreshold");
 
 /** One entry per size, summing rows that repeat a size. */
@@ -24,6 +24,15 @@ function currentStock(product, color) {
     inStock: existing?.inStock ?? false,
     sizes: existing?.sizes || [],
   };
+}
+
+/**
+ * Sizes the colour already holds that the file did not report, for when the
+ * file may be incomplete and so is no evidence that they are gone.
+ */
+function unreportedSizes(stock, reported) {
+  const labels = new Set(reported.map((entry) => sizeLabel(entry.size)));
+  return stock.sizes.filter((entry) => !labels.has(sizeLabel(entry.size)));
 }
 
 const emptyStock = () => ({ qty: 0, inStock: false, sizes: [] });
@@ -124,8 +133,13 @@ function buildPlan({ parsed, products, settings, choices }) {
       if (entry) {
         // Assignment, not increment: re-applying the same file must land on
         // the same numbers.
+        const reported = mergeSizes(entry.sizes);
+        const cleaned = (removeWrongSizes && withoutWrongSizes(before, productSizes(product))) || before;
+        const kept =
+          isSweepable && !clearingDisabled ? [] : unreportedSizes(cleaned, reported);
+        const qty = kept.reduce((sum, size) => sum + (Number(size.qty) || 0), entry.qty);
         return change(
-          { qty: entry.qty, inStock: isCustomerInStock(entry.qty), sizes: mergeSizes(entry.sizes) },
+          { qty, inStock: isCustomerInStock(qty), sizes: [...reported, ...kept] },
           "row",
           { rows: entry.rows }
         );

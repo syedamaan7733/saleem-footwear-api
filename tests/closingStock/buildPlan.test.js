@@ -64,3 +64,24 @@ it("lists sweep candidates but does not apply them when a row is unreadable", ()
   expect(out.sweep).toHaveLength(1);
   expect(out.changes.map((c) => c.reason)).toEqual(["row"]);
 });
+
+describe("other sizes of a matched colour", () => {
+  const both = () => product({ itemSet: [{ size: "6x10" }, { size: "1x3" }], colors: { GRY: [] }, colorsStock: [
+    { color: "GRY", qty: 80, inStock: true, sizes: [{ size: "6X10", qty: 50, inStock: true }, { size: "1X3", qty: 30, inStock: true }] }] });
+  const small = row({ size: "1X3", qty: 19 });
+  const sizesAfter = (out) => out.changes[0].after.sizes.map((s) => [s.size, s.qty]);
+
+  it("stay while a close size is waiting for confirmation", () => {
+    const out = plan([small, row({ lineNo: 2, size: "6X9", qty: 33 })], [both()]);
+    expect(sizesAfter(out)).toEqual([["1X3", 19], ["6X10", 50]]);
+    expect(out.changes[0].after.qty).toBe(69);
+  });
+  it("stay when a row is unreadable", () =>
+    expect(sizesAfter(plan([small], [both()], { warnings: [unreadable] }))).toEqual([["1X3", 19], ["6X10", 50]]));
+  it("are cleared when every row of the article was matched", () =>
+    expect(sizesAfter(plan([small], [both()]))).toEqual([["1X3", 19]]));
+  it("do not bring back a wrong size", () => {
+    const out = plan([row({ size: "6X9", qty: 7 }), row({ lineNo: 2, colorCode: "ZZZZ", size: "6X9" })], [product()]);
+    expect(sizesAfter(out)).toEqual([["6X9", 7]]);
+  });
+});

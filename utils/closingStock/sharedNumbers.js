@@ -31,8 +31,8 @@ function groupNames(names) {
  * @param {(row: object) => object[]} candidatesFor - shop products a row's article could be
  * @param {{headings?: object, choices?: {names?: object}}} options
  * @returns {{entries: object[], answerFor: (row: object) => undefined|null|string[]}}
- *   `answerFor` gives undefined when the row's number is not shared, null when
- *   it is but unanswered, and otherwise the product ids chosen for its name.
+ *   `answerFor` gives undefined when nothing was asked about the row, null when
+ *   its number is shared but unanswered, and otherwise the product ids chosen for its name.
  */
 function findSharedNumbers(rows, candidatesFor, { headings, choices }) {
   const byNumber = new Map();
@@ -58,7 +58,12 @@ function findSharedNumbers(rows, candidatesFor, { headings, choices }) {
   const answers = new Map();
   for (const { brand, number, candidates, rowsByName } of byNumber.values()) {
     const groups = groupNames([...rowsByName.keys()]);
-    if (groups.length < 2) continue;
+    const isAnswered = [...rowsByName.keys()].some(
+      (name) => choices?.names?.[choiceKey(brand, name, number)]
+    );
+    // One name alone raises no question, but an earlier answer about it still
+    // holds: the other name may simply have sold out of this file.
+    if (groups.length < 2 && !isAnswered) continue;
     const candidateIds = new Set(candidates.map((product) => String(product._id)));
 
     const names = groups.map((group) => {

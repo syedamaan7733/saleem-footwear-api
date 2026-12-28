@@ -119,7 +119,8 @@ function countKnown(buffer, layout, heading, brands, articleMode, products) {
  * @param {object[]} input.profiles - saved profiles
  * @param {boolean} input.allowGuess - whether guessed columns are acceptable;
  *   only while an admin is looking at them
- * @returns {{settings: object, layout: object, headings: string[]}}
+ * @returns {{settings: object, layout: object, headings: string[], notSold: string[]}}
+ *   `notSold`: headings an admin earlier marked as not in the shop
  */
 function resolveSettings({ buffer, sent, products, profiles, shopBrands, allowGuess }) {
   let layout = detectLayout(buffer, sent);
@@ -148,11 +149,12 @@ function resolveSettings({ buffer, sent, products, profiles, shopBrands, allowGu
 
   const base = { sheet: layout.sheet, headerRow: layout.headerRow, columns };
   if (!isComplete(columns)) {
-    return { settings: { ...base, headings: sent?.headings || {} }, layout, headings: [] };
+    return { settings: { ...base, headings: sent?.headings || {} }, layout, headings: [], notSold: [] };
   }
 
   const headingNames = listHeadings(parseClosingStock(buffer, base));
   const headings = {};
+  const notSold = [];
   for (const heading of headingNames) {
     if (sent?.headings && Object.hasOwn(sent.headings, heading)) {
       headings[heading] = sent.headings[heading];
@@ -163,13 +165,17 @@ function resolveSettings({ buffer, sent, products, profiles, shopBrands, allowGu
       ? usedProfile?.headingKey === "" && usedProfile
       : profiles.find((p) => p.headingKey === normalizeText(heading));
     const saved = (profile?.brands || []).filter((brand) => shopBrands.includes(brand));
-    const brands = saved.length > 0 ? saved : suggestBrands(heading, shopBrands);
+    // Saved with no brand means "not in my shop", which is an answer to keep;
+    // saved brands that have since vanished are not.
+    const isNotSold = Boolean(profile) && profile.brands.length === 0;
+    if (isNotSold) notSold.push(heading);
+    const brands = saved.length > 0 || isNotSold ? saved : suggestBrands(heading, shopBrands);
     const count = (mode) => countKnown(buffer, base, heading, brands, mode, products);
     const articleMode =
       profile?.articleMode || (count("number") > count("name-number") ? "number" : "name-number");
     headings[heading] = { brands, articleMode };
   }
-  return { settings: { ...base, headings }, layout, headings: headingNames };
+  return { settings: { ...base, headings }, layout, headings: headingNames, notSold };
 }
 
 /** Header texts for saving a profile, or undefined when they cannot identify the columns. */

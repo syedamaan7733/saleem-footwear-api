@@ -112,7 +112,7 @@ function listRemembered(usedChoices, docs, products) {
  * sent or suggested settings. Writes nothing.
  */
 const inspectStockImport = async (req, res) => {
-  const { buffer, products, shopBrands, settings, layout, headings } = await readUpload(req, {
+  const { buffer, products, shopBrands, settings, layout, headings, notSold } = await readUpload(req, {
     allowGuess: true,
   });
   const report = { sample: [], readCount: 0, rowCount: 0, matchedRows: 0 };
@@ -150,6 +150,7 @@ const inspectStockImport = async (req, res) => {
       .map((row, index) => ({ index, text: row.map(cellText).filter(Boolean).join(" | ") }))
       .filter((choice) => choice.text),
     headings,
+    notSold,
     settings,
     shopBrands,
     ...report,

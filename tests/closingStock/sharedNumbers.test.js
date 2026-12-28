@@ -61,3 +61,18 @@ it("asks nothing when articles are matched by name and number", () => {
   const rows = ["BX", "WS"].map((name) => row(name, "100", { article: `${name}100` }));
   expect(run(rows, [product("BX100")], {}, "name-number").sharedNumbers).toEqual([]);
 });
+
+describe("a remembered answer when the file has only one of the names", () => {
+  const answers = { "PARAGON|PARALITE|1225": [], "PARAGON|BLK EVA|1225": ["p1"] };
+  it("still keeps a name that is not in the shop off the product", () => {
+    const out = run([row("PARALITE")], [product()], answers);
+    expect(out.matched).toEqual([]);
+    expect([...out.sweepable]).toEqual([]);
+    expect(out.sharedNumbers).toHaveLength(1);
+  });
+  it("still sends a name to its own product", () => {
+    const second = { ...product("1225", "p2") };
+    const out = run([row("PARALITE")], [product(), second], { ...answers, "PARAGON|PARALITE|1225": ["p2"] });
+    expect(out.matched.map((m) => m.productId)).toEqual(["p2"]);
+  });
+});

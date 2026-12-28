@@ -161,6 +161,18 @@ describe("remembered layouts", () => {
     expect(body.settings.headings[""].brands).toEqual([]);
   });
 
+  it("keep a heading marked as not in the shop", async () => {
+    await put("profiles", {
+      headers: ["S.No.", "Description", "Total Stock", "Unit"],
+      settings: { columns: { article: 1, color: 1, size: 1, qty: 2 },
+        headings: { [HEADING]: { brands: [], articleMode: "number" } } },
+    });
+    const { body } = await upload("inspect", PARAGON);
+    expect(body.settings.headings[HEADING].brands).toEqual([]);
+    expect(body.notSold).toEqual([HEADING]);
+    expect((await upload("preview", PARAGON)).body.changes).toEqual([]);
+  });
+
   it("keep brand and article mode for a known heading", async () => {
     await put("profiles", {
       headers: ["S.No.", "Description", "Total Stock", "Unit"],

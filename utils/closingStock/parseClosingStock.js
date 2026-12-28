@@ -10,7 +10,7 @@ const REPORT_DATE_RE = /CLOSING STOCK AS ON\s+(\d{2})\/(\d{2})\/(\d{4})/i;
 const EMPTY_STOCK_RE = /^[-\u2010-\u2015\u2212]+$/;
 
 const SERIAL_HEADER_RE = /^(s(r|l)?\.?\s*no\.?|serial.*)$/i;
-const TOTAL_RE = /^(grand\s+)?total\s*:?$/i;
+const TOTAL_RE = /^((grand|sub)[\s-]*)?total\s*:?$/i;
 
 const CAUSE_TEXT = {
   "no-size": "No size was found in this row, so it was skipped.",
@@ -34,7 +34,8 @@ function toQuantity(raw) {
 
 function toSerial(raw) {
   if (typeof raw === "number") return raw;
-  return /^\s*\d+\s*$/.test(String(raw ?? "")) ? Number(raw) : null;
+  const match = String(raw ?? "").match(/^\s*(\d+)\s*\.?\s*$/);
+  return match ? Number(match[1]) : null;
 }
 
 function findMissingSerials(serials) {
@@ -75,10 +76,11 @@ function parseClosingStock(buffer, settings) {
   const headerKey = JSON.stringify((data[headerRow] || []).map(cellText));
   const serialColumn = (data[headerRow] || []).findIndex((c) => SERIAL_HEADER_RE.test(cellText(c)));
 
-  // The report reprints its page chrome (company name, date line, ...) after
-  // each page's data and before the next header. A brand heading only ever
-  // appears directly under a header, so text-only lines after data are chrome.
+  // A lone line of text after data is either a new brand heading or page chrome
+  // (company name, date line, ...). Chrome is always followed by a reprinted
+  // header, so the line only becomes the heading if data comes first.
   let dataSeenSinceHeader = false;
+  let pendingHeading = null;
   let reportDate = null;
   let currentBrandGroup = null;
   let printedTotal = null;
@@ -87,16 +89,21 @@ function parseClosingStock(buffer, settings) {
   const rows = [];
   const warnings = [];
 
+  const startBrandGroup = (heading) => {
+    currentBrandGroup = heading;
+    if (!brandGroups.includes(heading)) brandGroups.push(heading);
+  };
+
   data.forEach((row, index) => {
     if (index >= headerRow && JSON.stringify(row.map(cellText)) === headerKey) {
       dataSeenSinceHeader = false;
+      pendingHeading = null;
       return;
     }
 
     const filled = row.filter((cell) => cellText(cell) !== "");
     if (filled.length === 0) return;
 
-    const text = cellText(row[0]);
     if (!reportDate) {
       const date = filled.length === 1 && cellText(filled[0]).match(REPORT_DATE_RE);
       if (date) {
@@ -113,34 +120,47 @@ function parseClosingStock(buffer, settings) {
     }
 
     const serial = serialColumn === -1 ? null : toSerial(row[serialColumn]);
-    const isData =
-      serialColumn === -1
-        ? filled.length > 1 && cellText(row[columns.article]) !== ""
-        : serial !== null;
-
-    if (!isData) {
-      if (filled.length === 1 && text && !dataSeenSinceHeader) {
-        currentBrandGroup = text;
-        if (!brandGroups.includes(text)) brandGroups.push(text);
-      }
-      return;
-    }
-
-    dataSeenSinceHeader = true;
-    if (serial !== null) serials.push(serial);
-    const lineNo = serial ?? index + 1;
     const cells = {
       article: row[columns.article],
       color: row[columns.color],
       size: row[columns.size],
     };
+    const readRow = (heading) =>
+      readCells(cells, {
+        columns,
+        articleMode: settings?.headings?.[heading ?? ""]?.articleMode || "name-number",
+      });
+    const qty = toQuantity(row[columns.qty]);
+
+    // Anything that looks like stock must be read or reported, never dropped:
+    // a row lost silently would have its colour cleared as missing.
+    const isData =
+      serial !== null ||
+      !Number.isNaN(qty) ||
+      !readRow(currentBrandGroup).error ||
+      (serialColumn === -1 && filled.length > 1 && cellText(row[columns.article]) !== "");
+
+    if (!isData) {
+      if (filled.length === 1) {
+        const heading = cellText(filled[0]);
+        if (dataSeenSinceHeader) pendingHeading = heading;
+        else startBrandGroup(heading);
+      }
+      return;
+    }
+
+    if (pendingHeading !== null) {
+      startBrandGroup(pendingHeading);
+      pendingHeading = null;
+    }
+    dataSeenSinceHeader = true;
+    if (serial !== null) serials.push(serial);
+    const lineNo = serial ?? index + 1;
     const description = [...new Set([columns.article, columns.color, columns.size])]
       .map((column) => String(row[column] ?? ""))
       .join(" | ");
-    const articleMode = settings?.headings?.[currentBrandGroup ?? ""]?.articleMode || "name-number";
 
-    const parsed = readCells(cells, { columns, articleMode });
-    const qty = toQuantity(row[columns.qty]);
+    const parsed = readRow(currentBrandGroup);
     const cause = parsed.error || (Number.isNaN(qty) ? "bad-quantity" : null);
     if (cause) {
       warnings.push({
