@@ -3,6 +3,7 @@ const { MARKER_RE } = require("./readDescription");
 const { normalizeText, choiceKey, closeSizeKey } = require("./choiceKey");
 const editDistance = require("./editDistance");
 const resolveColor = require("./resolveColor");
+const findSharedNumbers = require("./sharedNumbers");
 
 /** Uppercases and strips everything but letters and digits, so punctuation/case never block a match. */
 function normalizeArticle(value) {
@@ -45,10 +46,12 @@ function brandFilter(headings) {
  *      in sizeNotInShop and its stock goes nowhere.
  *   3. Colour only breaks a tie between products of the same size.
  *   4. A close size is held in closeSizes until an admin has confirmed it.
+ *   5. A number the file uses under different names is held in sharedNumbers
+ *      until an admin says which product each name is.
  *
  * @param {Array<object>} rows - parsed closing-stock rows (see parseClosingStock.js).
  * @param {Array<object>} products - catalog products with `_id`, `article`, `brand`, `itemSet`, `colors`.
- * @param {{headings?: object, choices?: {colors?: object, closeSizes?: object}}} [options]
+ * @param {{headings?: object, choices?: {colors?: object, closeSizes?: object, names?: object}}} [options]
  */
 function matchRows(rows, products, { headings, choices = {} } = {}) {
   const isAllowed = brandFilter(headings);
@@ -58,6 +61,15 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
     if (!byArticle.has(key)) byArticle.set(key, []);
     byArticle.get(key).push(product);
   }
+
+  const candidatesFor = (row) =>
+    (byArticle.get(normalizeArticle(row.article)) || []).filter((product) =>
+      isAllowed(row.brandGroup, product)
+    );
+  const { entries: sharedNumbers, answerFor } = findSharedNumbers(rows, candidatesFor, {
+    headings,
+    choices,
+  });
 
   const matched = new Map();
   const unmatchedArticles = new Map();
@@ -89,7 +101,8 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
       choices.colors?.[choiceKey(product.brand, row.colorCode)]
     );
 
-  function addUnmatched(row, normArticle) {
+  function addUnmatched(row, article) {
+    const normArticle = normalizeArticle(article);
     if (!unmatchedArticles.has(normArticle)) {
       const suggestions = [...byArticle.entries()]
         .map(([key, items]) => ({
@@ -100,7 +113,7 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
         .sort((a, b) => a.distance - b.distance)
         .map((entry) => entry.product.article);
       unmatchedArticles.set(normArticle, {
-        article: row.article,
+        article,
         brandGroup: row.brandGroup,
         rows: [],
         fileRows: [],
@@ -119,12 +132,23 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
 
   for (const row of rows) {
     const normArticle = normalizeArticle(row.article);
-    const candidates = (byArticle.get(normArticle) || []).filter((product) =>
-      isAllowed(row.brandGroup, product)
-    );
+    let candidates = candidatesFor(row);
     if (candidates.length === 0) {
-      addUnmatched(row, normArticle);
+      addUnmatched(row, row.article);
       continue;
+    }
+
+    const answer = answerFor(row);
+    if (answer === null) {
+      bumpArticleCount(normArticle, false);
+      continue;
+    }
+    if (answer) {
+      candidates = candidates.filter((product) => answer.includes(String(product._id)));
+      if (candidates.length === 0) {
+        addUnmatched(row, `${normalizeText(row.name)} ${row.number}`.trim());
+        continue;
+      }
     }
 
     const withFit = (fit) => candidates.filter((p) => sizeFit(row.size, productSizes(p)) === fit);
@@ -266,9 +290,12 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
     blockedRows,
     closeSizes,
     sizeNotInShop,
+    sharedNumbers,
     sweepable,
     warnings,
   };
 }
 
 module.exports = matchRows;
+module.exports.normalizeArticle = normalizeArticle;
+module.exports.brandFilter = brandFilter;
