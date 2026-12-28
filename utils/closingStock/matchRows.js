@@ -1,4 +1,7 @@
-const { parseSizeRange, overlapScore } = require("./sizeRange");
+const { sizeFit } = require("./sizeRange");
+const { MARKER_RE } = require("./readDescription");
+const { normalizeText, choiceKey, closeSizeKey } = require("./choiceKey");
+const editDistance = require("./editDistance");
 const resolveColor = require("./resolveColor");
 
 /** Uppercases and strips everything but letters and digits, so punctuation/case never block a match. */
@@ -6,54 +9,29 @@ function normalizeArticle(value) {
   return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
-/** Trims and uppercases, so stray whitespace/case never produces a false brand mismatch. */
-function normalizeBrand(value) {
-  return String(value ?? "").trim().toUpperCase();
-}
-
-/** Plain iterative Levenshtein edit distance between two strings. */
-function editDistance(a, b) {
-  const rows = a.length + 1;
-  const cols = b.length + 1;
-  const d = [];
-  for (let i = 0; i < rows; i++) {
-    d.push(new Array(cols).fill(0));
-    d[i][0] = i;
-  }
-  for (let j = 0; j < cols; j++) d[0][j] = j;
-  for (let i = 1; i < rows; i++) {
-    for (let j = 1; j < cols; j++) {
-      if (a[i - 1] === b[j - 1]) {
-        d[i][j] = d[i - 1][j - 1];
-      } else {
-        d[i][j] = 1 + Math.min(d[i - 1][j - 1], d[i - 1][j], d[i][j - 1]);
-      }
-    }
-  }
-  return d[rows - 1][cols - 1];
-}
-
-/** Best overlapScore between a row's size range and any size in a candidate's itemSet. Non-positive when nothing overlaps (or there is nothing to compare). */
-function bestSizeScore(rowRange, itemSet) {
-  let best = 0;
-  for (const item of itemSet || []) {
-    const score = overlapScore(rowRange, parseSizeRange(item.size));
-    if (score > best) best = score;
-  }
-  return best;
-}
-
 /** Joins a product id and a colour string into a map key that can't collide, even though colour keys may contain spaces. */
 function groupKey(productId, colorText) {
   return [productId, colorText].join("\u0000");
 }
 
-/** Same condition/handling markers parseClosingStock strips before reading the colour code. */
-const MARKER_RE = /\s*\((?:R|B|\+|BX)\)/gi;
-
 /** Removes condition markers from a raw description, so two lines differing only by a marker compare equal. */
 function stripMarkers(description) {
   return String(description ?? "").replace(MARKER_RE, "").trim();
+}
+
+const productSizes = (product) => (product.itemSet || []).map((item) => item.size);
+
+/** Tests whether a heading's rows may touch a product. No `headings` at all means no brand limit. */
+function brandFilter(headings) {
+  if (!headings) return () => true;
+  const allowed = new Map(
+    Object.entries(headings).map(([heading, { brands }]) => [
+      heading,
+      new Set((brands || []).map(normalizeText)),
+    ])
+  );
+  return (heading, product) =>
+    Boolean(allowed.get(heading ?? "")?.has(normalizeText(product.brand)));
 }
 
 /**
@@ -61,19 +39,19 @@ function stripMarkers(description) {
  * Pure function: no I/O.
  *
  * Matching rule, per row:
- *   1. Candidates = products sharing the row's normalised article.
- *   2. Score each candidate by its best size-range overlap against the row.
- *   3. A unique candidate with a positive top score wins outright.
- *   4. Otherwise (no overlap anywhere, or a tie) fall back to colour: resolve the
- *      row's colour code against each candidate's colour keys and keep the match
- *      only if exactly one candidate owns it. Two or more owners is ambiguous.
- *   5. Resolve the colour against the chosen product's colour keys.
+ *   1. Candidates = products of the heading's brands with the row's article.
+ *   2. Size decides: products with exactly this size, else products whose range
+ *      contains it or is contained by it ("close"). Neither: the row is listed
+ *      in sizeNotInShop and its stock goes nowhere.
+ *   3. Colour only breaks a tie between products of the same size.
+ *   4. A close size is held in closeSizes until an admin has confirmed it.
  *
  * @param {Array<object>} rows - parsed closing-stock rows (see parseClosingStock.js).
  * @param {Array<object>} products - catalog products with `_id`, `article`, `brand`, `itemSet`, `colors`.
- * @returns {{ matched: object[], unmatchedArticles: object[], unresolvedColors: object[], blockedRows: object[], sweepable: Set, warnings: object[] }}
+ * @param {{headings?: object, choices?: {colors?: object, closeSizes?: object}}} [options]
  */
-function matchRows(rows, products) {
+function matchRows(rows, products, { headings, choices = {} } = {}) {
+  const isAllowed = brandFilter(headings);
   const byArticle = new Map();
   for (const product of products) {
     const key = normalizeArticle(product.article);
@@ -85,6 +63,8 @@ function matchRows(rows, products) {
   const unmatchedArticles = new Map();
   const unresolvedColors = new Map();
   const blockedRows = [];
+  const closeSizes = [];
+  const sizeNotInShop = [];
   const warnings = [];
   const articleRowCounts = new Map();
   const matchedDescriptors = new Map();
@@ -102,120 +82,97 @@ function matchRows(rows, products) {
     if (resolved) counts.resolved += 1;
   }
 
+  const colorOf = (row, product) =>
+    resolveColor(
+      row.colorCode,
+      Object.keys(product.colors || {}),
+      choices.colors?.[choiceKey(product.brand, row.colorCode)]
+    );
+
+  function addUnmatched(row, normArticle) {
+    if (!unmatchedArticles.has(normArticle)) {
+      const suggestions = [...byArticle.entries()]
+        .map(([key, items]) => ({
+          product: items.find((item) => isAllowed(row.brandGroup, item)),
+          distance: editDistance(normArticle, key),
+        }))
+        .filter((entry) => entry.product && entry.distance <= 2)
+        .sort((a, b) => a.distance - b.distance)
+        .map((entry) => entry.product.article);
+      unmatchedArticles.set(normArticle, {
+        article: row.article,
+        brandGroup: row.brandGroup,
+        rows: [],
+        fileRows: [],
+        suggestions,
+      });
+    }
+    const entry = unmatchedArticles.get(normArticle);
+    entry.rows.push(row.lineNo);
+    entry.fileRows.push({
+      lineNo: row.lineNo,
+      colorCode: row.colorCode,
+      size: row.size,
+      qty: row.qty,
+    });
+  }
+
   for (const row of rows) {
     const normArticle = normalizeArticle(row.article);
-    const candidates = byArticle.get(normArticle) || [];
-
+    const candidates = (byArticle.get(normArticle) || []).filter((product) =>
+      isAllowed(row.brandGroup, product)
+    );
     if (candidates.length === 0) {
-      if (!unmatchedArticles.has(normArticle)) {
-        const suggestions = [...byArticle.keys()]
-          .map((candidateKey) => ({ candidateKey, distance: editDistance(normArticle, candidateKey) }))
-          .filter((entry) => entry.distance <= 2)
-          .sort((a, b) => a.distance - b.distance)
-          .map((entry) => byArticle.get(entry.candidateKey)[0].article);
-        unmatchedArticles.set(normArticle, { article: row.article, rows: [], fileRows: [], suggestions });
-      }
-      const unmatchedEntry = unmatchedArticles.get(normArticle);
-      unmatchedEntry.rows.push(row.lineNo);
-      unmatchedEntry.fileRows.push({
-        lineNo: row.lineNo,
+      addUnmatched(row, normArticle);
+      continue;
+    }
+
+    const withFit = (fit) => candidates.filter((p) => sizeFit(row.size, productSizes(p)) === fit);
+    const exact = withFit("exact");
+    const isClose = exact.length === 0;
+    const sameSize = isClose ? withFit("close") : exact;
+    if (sameSize.length === 0) {
+      // Says nothing about the article's other products, so it is deliberately
+      // left out of the per-article counts that gate the sweep.
+      sizeNotInShop.push({
+        article: row.article,
         colorCode: row.colorCode,
         size: row.size,
         qty: row.qty,
+        lineNo: row.lineNo,
+        brandGroup: row.brandGroup,
+        shopSizes: [...new Set(candidates.flatMap(productSizes))],
       });
       continue;
     }
 
-    const rowRange = parseSizeRange(row.size);
-    const scores = candidates.map((candidate) => bestSizeScore(rowRange, candidate.itemSet));
-    const maxScore = Math.max(...scores);
-    const topCount = scores.filter((score) => score === maxScore).length;
-
-    let chosenProduct = null;
-    let colorResult = null;
-    // True whenever chosenProduct is a placeholder picked only so the row can
-    // flow through the existing unresolvedColors machinery below (the admin
-    // picks the real target in the drawer) - never a genuine match. Keeps the
-    // brand check from accusing an arbitrary candidate of a mismatch that's
-    // really just an artefact of array order.
-    let isPlaceholder = false;
-
-    if (topCount === 1 && maxScore > 0) {
-      chosenProduct = candidates[scores.indexOf(maxScore)];
-    } else {
-      const owners = [];
-      for (const candidate of candidates) {
-        const candidateKeys = Object.keys(candidate.colors || {});
-        const result = resolveColor(row.colorCode, candidateKeys);
-        if (result.key !== null) owners.push({ product: candidate, result });
+    let chosenProduct = sameSize[0];
+    if (sameSize.length > 1) {
+      const owners = sameSize.filter((product) => colorOf(row, product).key !== null);
+      if (owners.length > 1) {
+        blockedRows.push({
+          article: row.article,
+          colorCode: row.colorCode,
+          size: row.size,
+          lineNo: row.lineNo,
+          candidateProductIds: owners.map((product) => String(product._id)),
+        });
+        bumpArticleCount(normArticle, false);
+        continue;
       }
-      if (owners.length === 1) {
-        chosenProduct = owners[0].product;
-        colorResult = owners[0].result;
-      } else {
-        // Neither a unique size winner nor a unique colour owner. Classify by
-        // the real cause instead of lumping everything under one label:
-        //   - no candidate's size range overlaps, but (one or more) own the
-        //     colour -> a genuine size gap.
-        //   - some candidate's size range overlaps, but none own the colour
-        //     -> a colour gap, reported like any other unresolved colour.
-        //   - otherwise (both overlap and own, or neither), with two or more
-        //     candidate documents -> genuinely ambiguous between duplicates.
-        //   - otherwise, but there's only one candidate document -> nothing
-        //     to be ambiguous between; still a colour gap.
-        const anyOverlap = maxScore > 0;
-        const anyOwner = owners.length > 0;
-
-        if (!anyOverlap && anyOwner) {
-          warnings.push({ type: "no-size-overlap", lineNo: row.lineNo, article: row.article, colorCode: row.colorCode, size: row.size });
-          bumpArticleCount(normArticle, false);
-          continue;
-        }
-
-        if ((anyOverlap && !anyOwner) || candidates.length === 1) {
-          // Size isn't the (only) problem here, colour is - and with a
-          // single candidate document there's no duplicate to be ambiguous
-          // between anyway. Fall through to the existing unresolvedColors
-          // handling below, using the first candidate - the admin picks the
-          // real target in the drawer.
-          chosenProduct = candidates[scores.indexOf(maxScore)];
-          isPlaceholder = true;
-        } else {
-          blockedRows.push({
-            article: row.article,
-            colorCode: row.colorCode,
-            size: row.size,
-            lineNo: row.lineNo,
-            candidateProductIds: candidates.map((candidate) => String(candidate._id)),
-          });
-          bumpArticleCount(normArticle, false);
-          continue;
-        }
-      }
+      // With no owner, the first product only carries the row into the
+      // unresolved-colour list; the admin picks the real target there.
+      if (owners.length === 1) [chosenProduct] = owners;
     }
 
-    if (!isPlaceholder && normalizeBrand(chosenProduct.brand) !== normalizeBrand(row.brandGroup)) {
-      warnings.push({
-        type: "brand-mismatch",
-        productId: chosenProduct._id,
-        article: row.article,
-        brand: chosenProduct.brand,
-        brandGroup: row.brandGroup,
-        lineNo: row.lineNo,
-      });
-    }
-
-    if (!colorResult) {
-      const candidateKeys = Object.keys(chosenProduct.colors || {});
-      colorResult = resolveColor(row.colorCode, candidateKeys);
-    }
-
+    const colorResult = colorOf(row, chosenProduct);
     if (colorResult.key === null) {
       const unresolvedKey = groupKey(chosenProduct._id, row.colorCode);
       if (!unresolvedColors.has(unresolvedKey)) {
         unresolvedColors.set(unresolvedKey, {
           productId: String(chosenProduct._id),
           article: chosenProduct.article,
+          brand: chosenProduct.brand,
           colorCode: row.colorCode,
           candidateKeys: Object.keys(chosenProduct.colors || {}),
           suggestions: colorResult.suggestions,
@@ -223,6 +180,20 @@ function matchRows(rows, products) {
         });
       }
       unresolvedColors.get(unresolvedKey).rows.push(row.lineNo);
+      bumpArticleCount(normArticle, false);
+      continue;
+    }
+
+    if (isClose && !choices.closeSizes?.[closeSizeKey(chosenProduct._id, row.size)]) {
+      closeSizes.push({
+        productId: String(chosenProduct._id),
+        article: chosenProduct.article,
+        colorCode: row.colorCode,
+        fileSize: row.size,
+        productSizes: productSizes(chosenProduct),
+        qty: row.qty,
+        lineNo: row.lineNo,
+      });
       bumpArticleCount(normArticle, false);
       continue;
     }
@@ -293,6 +264,8 @@ function matchRows(rows, products) {
     unmatchedArticles: [...unmatchedArticles.values()],
     unresolvedColors: [...unresolvedColors.values()],
     blockedRows,
+    closeSizes,
+    sizeNotInShop,
     sweepable,
     warnings,
   };
