@@ -1,201 +1,175 @@
-const xlsx = require("xlsx");
+const { readSheets, isStandardHeader, cellText } = require("./detectLayout");
+const { readCells } = require("./readDescription");
 
-/** Expected header cells for the MARG ERP closing-stock report, in column order. */
-const EXPECTED_HEADER = ["S.No.", "Description", "Total Stock", "Unit"];
-
-/** Trailing size range, e.g. "(6X10)" or "(11X12)". */
-const SIZE_RE = /\(\s*(\d+X\d+)\s*\)\s*$/i;
-
-/** Condition/handling markers, whether spaced or glued to the preceding word. */
-const MARKER_RE = /\s*\((?:R|B|\+|BX)\)/gi;
-
-/** Optional letter prefix, the article number, and the remaining colour text. */
-const ARTICLE_RE = /^(?:([A-Z]+)\s+)?(\d+)\s+(.*)$/;
+const STANDARD_COLUMNS = { article: 1, color: 1, size: 1, qty: 2 };
 
 /** Report date line, e.g. "CLOSING STOCK AS ON 26/11/2026". */
 const REPORT_DATE_RE = /CLOSING STOCK AS ON\s+(\d{2})\/(\d{2})\/(\d{4})/i;
 
-/**
- * @param {Array<unknown>} row
- * @returns {boolean} true if this is the column-header row for a report page.
- */
-function isHeaderRow(row) {
-  return (
-    String(row[0] ?? "").trim() === EXPECTED_HEADER[0] &&
-    String(row[1] ?? "").trim() === EXPECTED_HEADER[1] &&
-    String(row[2] ?? "").trim() === EXPECTED_HEADER[2] &&
-    String(row[3] ?? "").trim() === EXPECTED_HEADER[3]
-  );
-}
-
-/** A "Total Stock" cell holding only dashes means the item has no stock. */
+/** A quantity cell holding only dashes means the item has no stock. */
 const EMPTY_STOCK_RE = /^[-\u2010-\u2015\u2212]+$/;
 
+const SERIAL_HEADER_RE = /^(s(r|l)?\.?\s*no\.?|serial.*)$/i;
+const TOTAL_RE = /^(grand\s+)?total\s*:?$/i;
+
+const CAUSE_TEXT = {
+  "no-size": "No size was found in this row, so it was skipped.",
+  "no-article": "No article number was found in this row, so it was skipped.",
+  "no-color": "No colour was found in this row, so it was skipped.",
+  "bad-quantity": "Could not read a quantity for this row, so it was skipped.",
+};
+
 /**
- * Coerces a "Total Stock" cell to a number. Values arrive either as native
- * numbers or as whitespace-padded strings (e.g. "        -6"). A cell that is
- * just a dash ("-") is MARG's way of printing zero, and reads as 0.
- * @param {unknown} raw
- * @returns {number}
+ * Quantities arrive as numbers or padded strings (e.g. "        -6"). A dash is
+ * MARG's way of printing zero; a blank cell is unknown, never zero.
+ * @returns {number} NaN when unreadable
  */
 function toQuantity(raw) {
   if (typeof raw === "number") return raw;
-  if (typeof raw === "string") {
-    const text = raw.trim();
-    // MARG prints a dash (sometimes several, or a unicode dash) for zero stock.
-    if (EMPTY_STOCK_RE.test(text)) return 0;
-    return Number(text);
-  }
-  return NaN;
+  const text = cellText(raw);
+  if (text === "") return NaN;
+  if (EMPTY_STOCK_RE.test(text)) return 0;
+  return Number(text.replace(/,/g, ""));
 }
 
-/**
- * Splits a raw description cell into article, colour code and size.
- * @param {string} raw
- * @returns {{ article: string, colorCode: string, size: string } | null} null if unparseable.
- */
-function parseDescription(raw) {
-  let text = String(raw).trim();
-
-  const sizeMatch = text.match(SIZE_RE);
-  if (!sizeMatch) return null;
-  const size = sizeMatch[1].toUpperCase();
-  text = text.slice(0, sizeMatch.index).trim();
-
-  text = text.replace(MARKER_RE, "").trim();
-
-  const articleMatch = text.match(ARTICLE_RE);
-  if (!articleMatch) return null;
-
-  const [, prefix, number, colour] = articleMatch;
-  const colorCode = colour.trim();
-  if (!colorCode) return null;
-
-  const article = `${prefix || ""}${number}`.toUpperCase();
-
-  return { article, colorCode, size };
+function toSerial(raw) {
+  if (typeof raw === "number") return raw;
+  return /^\s*\d+\s*$/.test(String(raw ?? "")) ? Number(raw) : null;
 }
 
-/**
- * Parses a MARG ERP closing-stock workbook buffer (legacy .xls) into structured rows.
- * Pure function: no I/O, no Express/HTTP concerns.
- *
- * @param {Buffer} buffer - raw workbook bytes
- * @returns {{
- *   reportDate: Date|null,
- *   brandGroups: string[],
- *   rows: Array<{ lineNo: number, description: string, article: string, colorCode: string, size: string, qty: number, brandGroup: string|null }>,
- *   warnings: Array<{ type: "negative-quantity"|"unparseable-row", description: string, detail: string }>
- * }}
- */
-function parseClosingStock(buffer) {
-  const workbook = xlsx.read(buffer, { type: "buffer" });
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  const data = xlsx.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
+function findMissingSerials(serials) {
+  const seen = new Set(serials);
+  const missing = [];
+  const last = serials.reduce((a, b) => Math.max(a, b), 0);
+  // A stray huge number in the serial column is not a list of missing rows.
+  if (last > serials.length * 2 + 100) return missing;
+  for (let n = 1; n < last; n++) if (!seen.has(n)) missing.push(n);
+  return missing;
+}
 
-  let seenHeader = false;
-  // Tracks whether a data row has been seen since the most recent header row.
-  // The report reprints its page chrome (company name, date line, ...) after
-  // each page's data and before the next header; anything text-only seen in
-  // that zone is trailing chrome, not a new brand group, regardless of what
-  // it says - a brand group only ever appears directly under a header, before
-  // that page's first data row.
-  let dataSeenSinceHeader = false;
-  let reportDate = null;
-  let currentBrandGroup = null;
-  const brandGroups = [];
-  const rows = [];
-  const warnings = [];
-
-  for (const row of data) {
-    if (isHeaderRow(row)) {
-      seenHeader = true;
-      dataSeenSinceHeader = false;
-      continue;
-    }
-
-    const first = row[0];
-
-    if (typeof first === "number") {
-      dataSeenSinceHeader = true;
-      const rawDescription = String(row[1] ?? "");
-      const parsed = parseDescription(rawDescription);
-
-      if (!parsed) {
-        warnings.push({
-          type: "unparseable-row",
-          description: rawDescription,
-          detail: "Could not read the article, colour and size from this row, so it was skipped.",
-        });
-        continue;
-      }
-
-      const qty = toQuantity(row[2]);
-      if (Number.isNaN(qty)) {
-        warnings.push({
-          type: "unparseable-row",
-          description: rawDescription,
-          detail: "Could not read a quantity for this row, so it was skipped.",
-        });
-        continue;
-      }
-
-      if (qty < 0) {
-        warnings.push({
-          type: "negative-quantity",
-          description: rawDescription,
-          detail: `Quantity is negative (${qty}). Please confirm this with the inventory team.`,
-        });
-      }
-
-      rows.push({
-        lineNo: first,
-        description: rawDescription,
-        article: parsed.article,
-        colorCode: parsed.colorCode,
-        size: parsed.size,
-        qty,
-        brandGroup: currentBrandGroup,
-      });
-      continue;
-    }
-
-    if (typeof first !== "string" || first.trim() === "") {
-      continue;
-    }
-
-    const text = first.trim();
-    const restIsBlank = row.slice(1).every((cell) => String(cell ?? "").trim() === "");
-
-    if (!restIsBlank) {
-      continue; // some other chrome line we don't need, e.g. "Page No..2"
-    }
-
-    if (!reportDate) {
-      const dateMatch = text.match(REPORT_DATE_RE);
-      if (dateMatch) {
-        const [, day, month, year] = dateMatch;
-        reportDate = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
-      }
-    }
-
-    if (!seenHeader || dataSeenSinceHeader) {
-      continue; // opening preamble before any header, or this page's trailing chrome
-    }
-
-    currentBrandGroup = text;
-    if (!brandGroups.includes(text)) {
-      brandGroups.push(text);
-    }
+function chooseSheet(sheets, settings) {
+  if (settings) {
+    const sheet = sheets.find((s) => s.name === settings.sheet);
+    if (!sheet) throw new Error(`The sheet "${settings.sheet}" is not in this file.`);
+    return { rows: sheet.rows, headerRow: settings.headerRow, columns: settings.columns };
   }
-
-  if (!seenHeader) {
+  const { rows } = sheets[0];
+  const headerRow = rows.findIndex(isStandardHeader);
+  if (headerRow === -1) {
     throw new Error(
       "This file does not look like a closing stock report: the expected header row (S.No., Description, Total Stock, Unit) was not found."
     );
   }
+  return { rows, headerRow, columns: STANDARD_COLUMNS };
+}
 
-  return { reportDate, brandGroups, rows, warnings };
+/**
+ * Parses a closing-stock workbook into structured rows. Pure: no database or HTTP.
+ *
+ * @param {Buffer} buffer - raw workbook bytes
+ * @param {object} [settings] - which sheet, header row and columns to read, and how
+ *   each heading writes its articles. Omitted: the standard MARG layout.
+ */
+function parseClosingStock(buffer, settings) {
+  const { rows: data, headerRow, columns } = chooseSheet(readSheets(buffer), settings);
+  const headerKey = JSON.stringify((data[headerRow] || []).map(cellText));
+  const serialColumn = (data[headerRow] || []).findIndex((c) => SERIAL_HEADER_RE.test(cellText(c)));
+
+  // The report reprints its page chrome (company name, date line, ...) after
+  // each page's data and before the next header. A brand heading only ever
+  // appears directly under a header, so text-only lines after data are chrome.
+  let dataSeenSinceHeader = false;
+  let reportDate = null;
+  let currentBrandGroup = null;
+  let printedTotal = null;
+  const serials = [];
+  const brandGroups = [];
+  const rows = [];
+  const warnings = [];
+
+  data.forEach((row, index) => {
+    if (index >= headerRow && JSON.stringify(row.map(cellText)) === headerKey) {
+      dataSeenSinceHeader = false;
+      return;
+    }
+
+    const filled = row.filter((cell) => cellText(cell) !== "");
+    if (filled.length === 0) return;
+
+    const text = cellText(row[0]);
+    if (!reportDate) {
+      const date = filled.length === 1 && cellText(filled[0]).match(REPORT_DATE_RE);
+      if (date) {
+        reportDate = new Date(Date.UTC(Number(date[3]), Number(date[2]) - 1, Number(date[1])));
+        return;
+      }
+    }
+    if (index < headerRow) return;
+
+    if (filled.some((cell) => TOTAL_RE.test(cellText(cell)))) {
+      const total = toQuantity(row[columns.qty]);
+      if (!Number.isNaN(total)) printedTotal = total;
+      return;
+    }
+
+    const serial = serialColumn === -1 ? null : toSerial(row[serialColumn]);
+    const isData =
+      serialColumn === -1
+        ? filled.length > 1 && cellText(row[columns.article]) !== ""
+        : serial !== null;
+
+    if (!isData) {
+      if (filled.length === 1 && text && !dataSeenSinceHeader) {
+        currentBrandGroup = text;
+        if (!brandGroups.includes(text)) brandGroups.push(text);
+      }
+      return;
+    }
+
+    dataSeenSinceHeader = true;
+    if (serial !== null) serials.push(serial);
+    const lineNo = serial ?? index + 1;
+    const cells = {
+      article: row[columns.article],
+      color: row[columns.color],
+      size: row[columns.size],
+    };
+    const description = [...new Set([columns.article, columns.color, columns.size])]
+      .map((column) => String(row[column] ?? ""))
+      .join(" | ");
+    const articleMode = settings?.headings?.[currentBrandGroup ?? ""]?.articleMode || "name-number";
+
+    const parsed = readCells(cells, { columns, articleMode });
+    const qty = toQuantity(row[columns.qty]);
+    const cause = parsed.error || (Number.isNaN(qty) ? "bad-quantity" : null);
+    if (cause) {
+      warnings.push({ type: "unparseable-row", cause, lineNo, description, detail: CAUSE_TEXT[cause] });
+      return;
+    }
+
+    if (qty < 0) {
+      warnings.push({
+        type: "negative-quantity",
+        lineNo,
+        description,
+        detail: `Quantity is negative (${qty}). Please confirm this with the inventory team.`,
+      });
+    }
+
+    rows.push({ lineNo, description, ...parsed, qty, brandGroup: currentBrandGroup });
+  });
+
+  return {
+    reportDate,
+    brandGroups,
+    rows,
+    warnings,
+    fileCheck: {
+      printedTotal,
+      sum: rows.reduce((total, row) => total + row.qty, 0),
+      missingSerials: findMissingSerials(serials),
+    },
+  };
 }
 
 module.exports = parseClosingStock;
