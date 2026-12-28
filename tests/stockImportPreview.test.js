@@ -55,7 +55,7 @@ describe("POST /api/v1/stock-import/preview", () => {
     expect(res.status).toBe(200);
     expect(res.body.counts.rows).toBe(193);
     expect(res.body.changes.find((c) => c.color === "SBRN").after.qty).toBe(
-      214
+      175
     );
     const after = await Product.findById(p._id);
     expect(after.colorsStock[0].qty).toBe(0);

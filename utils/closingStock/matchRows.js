@@ -1,14 +1,10 @@
 const { sizeFit } = require("./sizeRange");
 const { MARKER_RE } = require("./readDescription");
+const { normalizeArticle, productSizes, brandFilter } = require("./catalog");
 const { normalizeText, choiceKey, closeSizeKey } = require("./choiceKey");
 const editDistance = require("./editDistance");
 const resolveColor = require("./resolveColor");
 const findSharedNumbers = require("./sharedNumbers");
-
-/** Uppercases and strips everything but letters and digits, so punctuation/case never block a match. */
-function normalizeArticle(value) {
-  return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-}
 
 /** Joins a product id and a colour string into a map key that can't collide, even though colour keys may contain spaces. */
 function groupKey(productId, colorText) {
@@ -18,21 +14,6 @@ function groupKey(productId, colorText) {
 /** Removes condition markers from a raw description, so two lines differing only by a marker compare equal. */
 function stripMarkers(description) {
   return String(description ?? "").replace(MARKER_RE, "").trim();
-}
-
-const productSizes = (product) => (product.itemSet || []).map((item) => item.size);
-
-/** Tests whether a heading's rows may touch a product. No `headings` at all means no brand limit. */
-function brandFilter(headings) {
-  if (!headings) return () => true;
-  const allowed = new Map(
-    Object.entries(headings).map(([heading, { brands }]) => [
-      heading,
-      new Set((brands || []).map(normalizeText)),
-    ])
-  );
-  return (heading, product) =>
-    Boolean(allowed.get(heading ?? "")?.has(normalizeText(product.brand)));
 }
 
 /**
@@ -297,5 +278,3 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
 }
 
 module.exports = matchRows;
-module.exports.normalizeArticle = normalizeArticle;
-module.exports.brandFilter = brandFilter;

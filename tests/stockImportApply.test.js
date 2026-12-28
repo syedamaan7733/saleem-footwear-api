@@ -55,11 +55,10 @@ describe("POST /api/v1/stock-import/apply", () => {
       .expect(201);
     const after = await Product.findById(p._id);
     const sbrn = after.colorsStock.find((c) => c.color === "SBRN");
-    expect(sbrn.qty).toBe(214);
+    // The file also holds SBRN in 1X5 and other sizes; this product is 6x10.
+    expect(sbrn.qty).toBe(175);
     expect(sbrn.inStock).toBe(true);
-    expect(sbrn.sizes.map((s) => s.size)).toEqual(
-      expect.arrayContaining(["6X10", "1X5"])
-    );
+    expect(sbrn.sizes.map((s) => s.size)).toEqual(["6X10"]);
   });
 
   it("keeps colorsStock in the same order as the colours Map", async () => {
@@ -262,6 +261,27 @@ describe("POST /api/v1/stock-import/apply", () => {
     const first = (await Product.findById(p._id)).colorsStock[0].qty;
     await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE);
     expect((await Product.findById(p._id)).colorsStock[0].qty).toBe(first);
+  });
+
+  it("applies exactly what the preview showed", async () => {
+    await Product.create({
+      brand: "WalkaroO",
+      article: "W5687",
+      price: 279,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { SBRN: ["a.jpg"], DBRN: ["b.jpg"] },
+    });
+    const preview = (
+      await adminAgent().post("/api/v1/stock-import/preview").attach("file", FIXTURE)
+    ).body;
+    const applied = (
+      await adminAgent().post("/api/v1/stock-import/apply").attach("file", FIXTURE)
+    ).body;
+    const key = (c) => `${c.productId}|${c.color}|${c.after.qty}`;
+    expect(preview.changes.length).toBeGreaterThan(0);
+    expect(applied.changes.map(key).sort()).toEqual(
+      [...preview.changes, ...preview.sweep, ...preview.wrongSize].map(key).sort()
+    );
   });
 
   it("records the run with before/after detail", async () => {
