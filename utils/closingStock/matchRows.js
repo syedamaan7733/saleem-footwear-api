@@ -6,7 +6,7 @@ const editDistance = require("./editDistance");
 const resolveColor = require("./resolveColor");
 const findSharedNumbers = require("./sharedNumbers");
 
-/** Joins a product id and a colour string into a map key that can't collide, even though colour keys may contain spaces. */
+/** Joins an id and some text (a colour, an article) into a map key that can't collide, even though colour keys may contain spaces. */
 function groupKey(productId, colorText) {
   return [productId, colorText].join("\u0000");
 }
@@ -87,9 +87,14 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
     return result;
   };
 
+  // One entry per size: each size of an article is a product of its own, so
+  // each needs creating. Nested by article to keep its sizes together.
   function addUnmatched(row, article) {
     const normArticle = normalizeArticle(article);
-    if (!unmatchedArticles.has(normArticle)) {
+    const articleKey = groupKey(row.brandGroup, normArticle);
+    if (!unmatchedArticles.has(articleKey)) unmatchedArticles.set(articleKey, new Map());
+    const bySize = unmatchedArticles.get(articleKey);
+    if (!bySize.has(row.size)) {
       const suggestions = [...byArticle.entries()]
         .map(([key, items]) => ({
           product: items.find((item) => isAllowed(row.brandGroup, item)),
@@ -98,8 +103,9 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
         .filter((entry) => entry.product && entry.distance <= 2)
         .sort((a, b) => a.distance - b.distance)
         .map((entry) => entry.product.article);
-      unmatchedArticles.set(normArticle, {
+      bySize.set(row.size, {
         article,
+        size: row.size,
         // What a new product must be called for this file to find it.
         shopArticle: row.article,
         brandGroup: row.brandGroup,
@@ -108,7 +114,7 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
         suggestions,
       });
     }
-    const entry = unmatchedArticles.get(normArticle);
+    const entry = bySize.get(row.size);
     entry.rows.push(row.lineNo);
     entry.fileRows.push({
       lineNo: row.lineNo,
@@ -276,7 +282,7 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
 
   return {
     matched: [...matched.values()],
-    unmatchedArticles: [...unmatchedArticles.values()],
+    unmatchedArticles: [...unmatchedArticles.values()].flatMap((bySize) => [...bySize.values()]),
     unresolvedColors: [...unresolvedColors.values()],
     blockedRows,
     closeSizes,
