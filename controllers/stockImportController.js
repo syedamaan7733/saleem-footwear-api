@@ -87,15 +87,22 @@ async function planImport(req) {
   ]);
   const parsed = readWorkbook(() => parseClosingStock(buffer, settings));
   const plan = buildPlan({ parsed, products, settings, choices: toLookup(choiceDocs) });
-  return { parsed, settings, plan, choiceDocs };
+  return { parsed, settings, plan, products, choiceDocs };
 }
 
 /** The remembered choices this file relied on, so a wrong one can be undone. */
-function listRemembered(usedChoices, docs) {
+function listRemembered(usedChoices, docs, products) {
   const used = { color: usedChoices.colors, closeSize: usedChoices.closeSizes };
   return docs
     .filter((doc) => used[doc.kind]?.has(doc.key))
-    .map(({ kind, parts, value }) => ({ kind, ...parts, value }));
+    .map(({ kind, parts, value }) => ({
+      kind,
+      ...parts,
+      ...(kind === "closeSize" && {
+        article: products.find((product) => String(product._id) === parts.productId)?.article,
+      }),
+      value,
+    }));
 }
 
 /**
@@ -189,14 +196,14 @@ const saveChoices = async (req, res) => {
  * Reports exactly what an apply step would change. Writes nothing.
  */
 const previewStockImport = async (req, res) => {
-  const { parsed, settings, plan, choiceDocs } = await planImport(req);
+  const { parsed, settings, plan, products, choiceDocs } = await planImport(req);
   const { changes, bulkOps, usedChoices, ...report } = plan;
 
   res.status(StatusCodes.OK).json({
     reportDate: parsed.reportDate,
     brandGroups: parsed.brandGroups,
     settings,
-    remembered: listRemembered(usedChoices, choiceDocs),
+    remembered: listRemembered(usedChoices, choiceDocs, products),
     ...report,
     changes: changes.filter((change) => change.reason === "row"),
     wrongSize: changes.filter((change) => change.reason === "wrong-size"),

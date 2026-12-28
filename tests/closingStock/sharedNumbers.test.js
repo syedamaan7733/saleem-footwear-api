@@ -33,6 +33,7 @@ it("uses the answers, and keeps the entry so it can be changed", () => {
   });
   expect(out.matched.map((m) => [m.productId, m.qty])).toEqual([["p1", 19]]);
   expect(out.unmatchedArticles.map((u) => u.article)).toEqual(["BLK EVA 1225"]);
+  expect(out.unmatchedArticles[0].shopArticle).toBe("1225");
   expect([...out.sweepable]).toEqual(["p1"]);
   expect(out.sharedNumbers[0].names.map((n) => n.productIds)).toEqual([[], ["p1"]]);
 });

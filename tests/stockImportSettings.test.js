@@ -196,7 +196,9 @@ describe("remembered choices", () => {
     await put("choices", { choices: [{ kind: "closeSize", productId: String(p._id), size: "6X9", value: true }] });
     const after = (await upload("preview", PARAGON)).body;
     expect(after.changes[0].after.qty).toBe(4);
-    expect(after.remembered).toHaveLength(1);
+    expect(after.remembered).toEqual([
+      { kind: "closeSize", productId: String(p._id), size: "6X9", article: "17009", value: true },
+    ]);
   });
 
   it("answer a shared number", async () => {

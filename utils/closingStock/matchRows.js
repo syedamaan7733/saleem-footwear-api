@@ -100,6 +100,8 @@ function matchRows(rows, products, { headings, choices = {} } = {}) {
         .map((entry) => entry.product.article);
       unmatchedArticles.set(normArticle, {
         article,
+        // What a new product must be called for this file to find it.
+        shopArticle: row.article,
         brandGroup: row.brandGroup,
         rows: [],
         fileRows: [],
