@@ -96,6 +96,7 @@ const searchRouter = require("./routes/searchRoute");
 const botRouter = require("./routes/botRoutes");
 const promotionRouter = require("./routes/promotionRoutes");
 const stockImportRouter = require("./routes/stockImportRoutes");
+const brandImageRouter = require("./routes/brandImageRoutes");
 const uploadImgRouter = require("./utils/multer");
 
 app.use("/api/v1", uploadImgRouter);
@@ -107,6 +108,7 @@ app.use("/api/v1/cart", cartRouter);
 app.use("/api/v1/search", searchRouter);
 app.use("/api/v1/promotions", promotionRouter);
 app.use("/api/v1/stock-import", stockImportRouter);
+app.use("/api/v1/brand-images", brandImageRouter);
 app.use("/bot", botRouter);
 
 

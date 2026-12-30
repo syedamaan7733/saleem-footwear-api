@@ -41,7 +41,7 @@ const stockChangeSchema = new mongoose.Schema({
   after: stockSnapshotSchema,
   reason: {
     type: String,
-    enum: ["row", "sweep"],
+    enum: ["row", "sweep", "wrong-size"],
   },
   _id: false,
 });
@@ -76,13 +76,21 @@ const stockImportRunSchema = new mongoose.Schema({
   error: {
     type: String,
   },
+  // Sheet, columns and brands this run was read with.
+  settings: {
+    type: mongoose.Schema.Types.Mixed,
+  },
   counts: {
     rows: Number,
     matched: Number,
     unmatchedArticles: Number,
     unresolvedColors: Number,
     blockedRows: Number,
+    closeSizes: Number,
+    sizeNotInShop: Number,
+    sharedNumbers: Number,
     swept: Number,
+    wrongSize: Number,
   },
   changes: {
     type: [stockChangeSchema],

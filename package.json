@@ -12,6 +12,7 @@
     "release:dry": "semantic-release --dry-run --no-ci",
     "release:init": "node scripts/bootstrap-release-tag.cjs",
     "seed:pins": "node scripts/seed-pins.cjs",
+    "stock:threshold": "node scripts/apply-stock-threshold.cjs",
     "version:check": "node -p \"'Current version: v' + require('./package.json').version\""
   },
   "author": "Syed Amaan Ali",

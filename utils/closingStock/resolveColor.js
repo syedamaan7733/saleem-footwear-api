@@ -1,30 +1,9 @@
 const { COLOR_ALIASES, COLOR_TOKENS } = require("./colorAliases");
+const editDistance = require("./editDistance");
 
 /** Uppercases and strips everything but letters and digits, so punctuation/case never block a match. */
 function normalize(value) {
   return String(value).toUpperCase().replace(/[^A-Z0-9]/g, "");
-}
-
-/** Plain iterative Levenshtein edit distance between two strings. */
-function editDistance(a, b) {
-  const rows = a.length + 1;
-  const cols = b.length + 1;
-  const d = [];
-  for (let i = 0; i < rows; i++) {
-    d.push(new Array(cols).fill(0));
-    d[i][0] = i;
-  }
-  for (let j = 0; j < cols; j++) d[0][j] = j;
-  for (let i = 1; i < rows; i++) {
-    for (let j = 1; j < cols; j++) {
-      if (a[i - 1] === b[j - 1]) {
-        d[i][j] = d[i - 1][j - 1];
-      } else {
-        d[i][j] = 1 + Math.min(d[i - 1][j - 1], d[i - 1][j], d[i][j - 1]);
-      }
-    }
-  }
-  return d[rows - 1][cols - 1];
 }
 
 /**
@@ -33,9 +12,10 @@ function editDistance(a, b) {
  *
  * Tries, in order, until one hits:
  *   1. direct    - both sides normalised (uppercased, non-alphanumerics stripped) and compared.
- *   2. alias     - the normalised code looked up in COLOR_ALIASES, accepted only if the
+ *   2. remembered - the key an admin matched this code to before, if the product has it.
+ *   3. alias     - the normalised code looked up in COLOR_ALIASES, accepted only if the
  *                  result is one of candidateKeys.
- *   3. decomposition - every split point of the normalised code is tried; each fragment is
+ *   4. decomposition - every split point of the normalised code is tried; each fragment is
  *                  mapped through COLOR_TOKENS (a fragment absent from the table maps to
  *                  itself) and matched against a two-word candidate whose words, mapped
  *                  through the same table, equal that pair in order.
@@ -44,14 +24,19 @@ function editDistance(a, b) {
  *
  * @param {string} code - raw ERP colour token, e.g. "N.BLU"
  * @param {string[]} candidateKeys - catalog colour keys available on the chosen product
- * @returns {{ key: string|null, via: "direct"|"alias"|"decomposition"|null, suggestions: string[] }}
+ * @param {string} [remembered] - the catalog key previously chosen for this code
+ * @returns {{ key: string|null, via: "direct"|"remembered"|"alias"|"decomposition"|null, suggestions: string[] }}
  */
-function resolveColor(code, candidateKeys) {
+function resolveColor(code, candidateKeys, remembered) {
   const normalizedCode = normalize(code);
 
   const direct = candidateKeys.find((key) => normalize(key) === normalizedCode);
   if (direct) {
     return { key: direct, via: "direct", suggestions: [] };
+  }
+
+  if (remembered && candidateKeys.includes(remembered)) {
+    return { key: remembered, via: "remembered", suggestions: [] };
   }
 
   const aliased = COLOR_ALIASES[normalizedCode];

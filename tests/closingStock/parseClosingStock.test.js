@@ -71,4 +71,26 @@ describe("parseClosingStock", () => {
     expect(out.rows).toHaveLength(2);
     expect(out.rows.every((r) => r.brandGroup === "WALKAROO")).toBe(true);
   });
+  it("reads a dash in Total Stock as zero instead of skipping the row", () => {
+    const xlsx = require("xlsx");
+    const aoa = [
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      ["WALKAROO", "", "", ""],
+      [1, "4610 BLK                     (6X10)", "       -", "PAIR"],
+      [2, "4610 BRN                     (6X10)", "--", "PAIR"],
+      [3, "4610 TAN                     (6X10)", 12, "PAIR"],
+    ];
+    const wb = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(wb, xlsx.utils.aoa_to_sheet(aoa), "Sheet1");
+    const buffer = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+
+    const out = parseClosingStock(buffer);
+
+    expect(out.rows.map((r) => [r.colorCode, r.qty])).toEqual([
+      ["BLK", 0],
+      ["BRN", 0],
+      ["TAN", 12],
+    ]);
+    expect(out.warnings.filter((w) => w.type === "unparseable-row")).toHaveLength(0);
+  });
 });

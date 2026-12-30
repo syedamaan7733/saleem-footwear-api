@@ -2,355 +2,234 @@ const { StatusCodes } = require("http-status-codes");
 const CustomError = require("../errors");
 const Product = require("../models/Product");
 const StockImportRun = require("../models/StockImportRun");
+const StockImportProfile = require("../models/StockImportProfile");
+const StockImportChoice = require("../models/StockImportChoice");
+
+const SAMPLE_ROWS = 10;
+const SAMPLE_FAILURES = 5;
+const HEADER_CHOICES = 40;
 const parseClosingStock = require("../utils/closingStock/parseClosingStock");
-const matchRows = require("../utils/closingStock/matchRows");
-const { PAIRS_PER_SET } = require("../utils/pricing");
+const buildPlan = require("../utils/closingStock/buildPlan");
+const { cellText, readSheets } = require("../utils/closingStock/detectLayout");
+const { normalizeArticle, brandFilter } = require("../utils/closingStock/catalog");
+const { normalizeText } = require("../utils/closingStock/choiceKey");
+const { readChoices, toLookup } = require("../utils/closingStock/importChoices");
+const {
+  listShopBrands,
+  readHeadings,
+  readSettings,
+  resolveSettings,
+  columnHeadersFor,
+} = require("../utils/closingStock/importSettings");
 
-/**
- * Whether a colour holding `qty` pairs counts as in stock.
- *
- * Customers buy in sets of PAIRS_PER_SET pairs, so a colour sitting at or
- * below one set's worth has nothing left to sell once the next order takes
- * it: the import marks it out of stock rather than advertising a set that
- * can't be shipped.
- */
-function isSellableQty(qty) {
-  return qty > PAIRS_PER_SET;
-}
-
-/**
- * Merges a matched entry's row-level size breakdown (one entry per source
- * row, so the same size can repeat) into one entry per size, summing qty.
- *
- * Per-size `inStock` stays a plain "are there any pairs of this size" flag -
- * it describes the breakdown, not sellability. Whether the colour as a whole
- * can be sold is isSellableQty() on its total, decided by the callers below.
- */
-function mergeSizes(sizes) {
-  const bySize = new Map();
-  for (const { size, qty } of sizes) {
-    bySize.set(size, (bySize.get(size) || 0) + (Number(qty) || 0));
-  }
-  return [...bySize.entries()].map(([size, qty]) => ({
-    size,
-    qty,
-    inStock: qty > 0,
-  }));
-}
-
-/** The product's existing stock for one colour, or a zeroed-out default when it has none yet. */
-function currentStock(product, color) {
-  const existing = (product?.colorsStock || []).find((c) => c.color === color);
-  if (!existing) return { qty: 0, inStock: false, sizes: [] };
-  return {
-    qty: existing.qty ?? 0,
-    inStock: existing.inStock ?? false,
-    sizes: existing.sizes || [],
-  };
-}
-
-/**
- * POST /api/v1/stock-import/preview
- *
- * Parses an uploaded MARG closing-stock workbook, matches its rows against
- * the catalog, and reports exactly what an apply step would change. Writes
- * nothing to the database.
- */
-const previewStockImport = async (req, res) => {
+function requireFile(req) {
   if (!req.file) {
     throw new CustomError.BadRequestError(
       "Please upload the closing-stock file as 'file'."
     );
   }
+  return req.file.buffer;
+}
 
-  let parsed;
+/**
+ * Runs something that reads the workbook. Anything it throws - a missing
+ * header, or a file that isn't a spreadsheet at all - means this upload, not
+ * the server. Always a 400.
+ */
+function readWorkbook(read) {
   try {
-    parsed = parseClosingStock(req.file.buffer);
+    return read();
   } catch (error) {
-    // Anything parseClosingStock throws - a missing header, a wrong-column
-    // spreadsheet, or a file that isn't a spreadsheet at all (xlsx's own
-    // "PNG Image File is not a spreadsheet" for a picked-wrong-file mistake) -
-    // means this upload, not the server. Always a 400.
     throw new CustomError.BadRequestError(
       `Could not read this file as a closing-stock workbook: ${error.message}`
     );
   }
+}
 
-  const { reportDate, brandGroups, rows, warnings: parseWarnings } = parsed;
+const loadProducts = () =>
+  Product.find({}).select("article brand colors colorsStock itemSet").lean();
 
-  const products = await Product.find({})
-    .select("article brand colors colorsStock itemSet")
-    .lean();
+/** Runs a check on client input whose errors are the client's to fix. */
+function checkInput(check) {
+  try {
+    return check();
+  } catch (error) {
+    throw new CustomError.BadRequestError(error.message);
+  }
+}
 
-  const matchInput = products.map((product) => ({
-    _id: product._id,
-    article: product.article,
-    brand: product.brand,
-    itemSet: product.itemSet,
-    colors: product.colors || {},
-  }));
+/** Works out how to read the upload: sent settings, a saved profile, or detection. */
+async function readUpload(req, { allowGuess }) {
+  const buffer = requireFile(req);
+  const [products, profiles] = await Promise.all([
+    loadProducts(),
+    StockImportProfile.find({}).lean(),
+  ]);
+  const shopBrands = listShopBrands(products);
+  readWorkbook(() => readSheets(buffer));
 
-  const {
-    matched,
-    unmatchedArticles,
-    unresolvedColors,
-    blockedRows,
-    sweepable,
-    warnings: matchWarnings,
-  } = matchRows(rows, matchInput);
-
-  const productsById = new Map(products.map((p) => [String(p._id), p]));
-
-  const changes = matched.map((entry) => {
-    const product = productsById.get(entry.productId);
-    return {
-      productId: entry.productId,
-      article: entry.article,
-      color: entry.colorKey,
-      rows: entry.rows,
-      before: currentStock(product, entry.colorKey),
-      after: {
-        qty: entry.qty,
-        inStock: isSellableQty(entry.qty),
-        sizes: mergeSizes(entry.sizes),
-      },
-    };
-  });
-
-  // Colours the file did mention, so the sweep below doesn't re-list them.
-  const matchedKeys = new Set(
-    matched.map((entry) => `${entry.productId}\u0000${entry.colorKey}`)
+  const sent = req.body?.settings
+    ? checkInput(() =>
+        readSettings(JSON.parse(req.body.settings), buffer, shopBrands, { partial: allowGuess })
+      )
+    : undefined;
+  const resolved = readWorkbook(() =>
+    resolveSettings({ buffer, sent, products, profiles, shopBrands, allowGuess })
   );
+  return { buffer, products, shopBrands, ...resolved };
+}
 
-  // Colours that would go out of stock: every colour on a "sweepable" product
-  // (one whose every row for its article resolved cleanly) that this file
-  // didn't mention at all.
-  const sweep = [];
-  for (const productId of sweepable) {
-    const product = productsById.get(productId);
-    if (!product) continue;
-    // Same source apply uses to rebuild colorsStock (Object.keys(colors)),
-    // so preview can never show a sweep candidate apply wouldn't also see.
-    for (const color of Object.keys(product.colors || {})) {
-      const key = `${productId}\u0000${color}`;
-      if (matchedKeys.has(key)) continue;
-      sweep.push({
-        productId,
-        article: product.article,
-        color,
-        before: currentStock(product, color),
-        after: { qty: 0, inStock: false, sizes: [] },
-      });
-    }
+/** Reads the upload and works out what it would change. Writes nothing. */
+async function planImport(req) {
+  const [{ buffer, products, settings }, choiceDocs] = await Promise.all([
+    readUpload(req, { allowGuess: false }),
+    StockImportChoice.find({}).lean(),
+  ]);
+  const parsed = readWorkbook(() => parseClosingStock(buffer, settings));
+  const plan = buildPlan({ parsed, products, settings, choices: toLookup(choiceDocs) });
+  return { parsed, settings, plan, products, choiceDocs };
+}
+
+/** The remembered choices this file relied on, so a wrong one can be undone. */
+function listRemembered(usedChoices, docs, products) {
+  const used = { color: usedChoices.colors, closeSize: usedChoices.closeSizes };
+  return docs
+    .filter((doc) => used[doc.kind]?.has(doc.key))
+    .map(({ kind, parts, value }) => ({
+      kind,
+      ...parts,
+      ...(kind === "closeSize" && {
+        article: products.find((product) => String(product._id) === parts.productId)?.article,
+      }),
+      value,
+    }));
+}
+
+/**
+ * POST /api/v1/stock-import/inspect
+ *
+ * Describes the upload's columns and shows how rows would be read with the
+ * sent or suggested settings. Writes nothing.
+ */
+const inspectStockImport = async (req, res) => {
+  const { buffer, products, shopBrands, settings, layout, headings, notSold } = await readUpload(req, {
+    allowGuess: true,
+  });
+  const report = { sample: [], readCount: 0, rowCount: 0, matchedRows: 0 };
+
+  if (headings.length > 0) {
+    const parsed = readWorkbook(() => parseClosingStock(buffer, settings));
+    const isAllowed = brandFilter(settings.headings);
+    const isInShop = (row) =>
+      products.some(
+        (product) =>
+          normalizeArticle(product.article) === normalizeArticle(row.article) &&
+          isAllowed(row.brandGroup, product)
+      );
+    const failed = parsed.warnings
+      .filter((warning) => warning.type === "unparseable-row")
+      .map(({ lineNo, description, detail }) => ({ lineNo, description, error: detail }));
+    const shownFailures = failed.slice(0, SAMPLE_FAILURES);
+    report.sample = [
+      ...shownFailures,
+      ...parsed.rows
+        .slice(0, SAMPLE_ROWS - shownFailures.length)
+        .map((row) => ({ ...row, inShop: isInShop(row) })),
+    ];
+    report.readCount = parsed.rows.length;
+    report.rowCount = parsed.rows.length + failed.length;
+    report.matchedRows = parsed.rows.filter(isInShop).length;
   }
 
-  const unparseableRows = parseWarnings.filter(
-    (warning) => warning.type === "unparseable-row"
+  const { rows } = layout.sheets.find((sheet) => sheet.name === layout.sheet);
+  res.status(StatusCodes.OK).json({
+    sheets: layout.sheets.map((sheet) => sheet.name),
+    headers: layout.headers,
+    headerChoices: rows
+      .slice(0, HEADER_CHOICES)
+      .map((row, index) => ({ index, text: row.map(cellText).filter(Boolean).join(" | ") }))
+      .filter((choice) => choice.text),
+    headings,
+    notSold,
+    settings,
+    shopBrands,
+    ...report,
+  });
+};
+
+/** PUT /api/v1/stock-import/profiles - remembers how each heading's files are read. */
+const saveProfiles = async (req, res) => {
+  const shopBrands = listShopBrands(await loadProducts());
+  const headings = checkInput(() => readHeadings(req.body?.settings?.headings, shopBrands));
+  const columnHeaders = columnHeadersFor(req.body.settings.columns, req.body.headers);
+
+  await Promise.all(
+    Object.entries(headings).map(([heading, { brands, articleMode }]) =>
+      StockImportProfile.updateOne(
+        { headingKey: normalizeText(heading) },
+        {
+          $set: { brands, articleMode, ...(columnHeaders && { columnHeaders }) },
+          ...(!columnHeaders && { $unset: { columnHeaders: 1 } }),
+        },
+        { upsert: true }
+      )
+    )
   );
-  const warnings = [...parseWarnings, ...matchWarnings];
+  res.status(StatusCodes.OK).json({ saved: Object.keys(headings).length });
+};
+
+/** PUT /api/v1/stock-import/choices - remembers answers; a null value forgets one. */
+const saveChoices = async (req, res) => {
+  const choices = checkInput(() => readChoices(req.body?.choices));
+  await StockImportChoice.bulkWrite(
+    choices.map(({ kind, key, parts, value }) =>
+      value === null
+        ? { deleteOne: { filter: { kind, key } } }
+        : { updateOne: { filter: { kind, key }, update: { $set: { parts, value } }, upsert: true } }
+    )
+  );
+  res.status(StatusCodes.OK).json({ saved: choices.length });
+};
+
+/**
+ * POST /api/v1/stock-import/preview
+ *
+ * Reports exactly what an apply step would change. Writes nothing.
+ */
+const previewStockImport = async (req, res) => {
+  const { parsed, settings, plan, products, choiceDocs } = await planImport(req);
+  const { changes, bulkOps, usedChoices, ...report } = plan;
 
   res.status(StatusCodes.OK).json({
-    reportDate,
-    brandGroups,
-    counts: {
-      rows: rows.length,
-      matched: matched.length,
-      unmatchedArticles: unmatchedArticles.length,
-      unresolvedColors: unresolvedColors.length,
-      blockedRows: blockedRows.length,
-      sweep: sweep.length,
-      // Surfaced separately: a later apply step refuses to run the
-      // out-of-stock sweep when this is non-zero.
-      unparseableRows: unparseableRows.length,
-    },
-    changes,
-    unmatchedArticles,
-    unresolvedColors,
-    blockedRows,
-    sweep,
-    warnings,
+    reportDate: parsed.reportDate,
+    brandGroups: parsed.brandGroups,
+    settings,
+    remembered: listRemembered(usedChoices, choiceDocs, products),
+    ...report,
+    changes: changes.filter((change) => change.reason === "row"),
+    wrongSize: changes.filter((change) => change.reason === "wrong-size"),
   });
 };
 
 /**
  * POST /api/v1/stock-import/apply
  *
- * Re-parses and re-matches the uploaded MARG closing-stock workbook (never
- * trusting a client-supplied diff), writes the resulting per-colour stock
- * onto the catalog, and persists a StockImportRun recording what changed.
- *
- * Runs the gated out-of-stock sweep: any colour on a "sweepable" product
- * (every row for its article resolved cleanly) that this file didn't
- * mention at all is cleared to zero. A row that parseClosingStock could not
- * read at all (an "unparseable-row" warning) has no article to attribute it
- * to, so per-article gating can't account for it - the whole sweep is
- * refused for the upload rather than risk clearing colours on the strength
- * of incomplete data.
+ * Re-reads the uploaded workbook (never trusting a client-supplied diff),
+ * writes the resulting per-colour stock onto the catalog, and persists a
+ * StockImportRun recording what changed.
  */
 const applyStockImport = async (req, res) => {
-  if (!req.file) {
-    throw new CustomError.BadRequestError(
-      "Please upload the closing-stock file as 'file'."
-    );
-  }
+  const { parsed, settings, plan } = await planImport(req);
+  const { changes, counts, blockedRows, bulkOps, sweepSkipped } = plan;
 
-  let parsed;
-  try {
-    parsed = parseClosingStock(req.file.buffer);
-  } catch (error) {
-    // Anything parseClosingStock throws - a missing header, a wrong-column
-    // spreadsheet, or a file that isn't a spreadsheet at all (xlsx's own
-    // "PNG Image File is not a spreadsheet" for a picked-wrong-file mistake) -
-    // means this upload, not the server. Always a 400.
-    throw new CustomError.BadRequestError(
-      `Could not read this file as a closing-stock workbook: ${error.message}`
-    );
-  }
-
-  const { reportDate, rows, warnings: parseWarnings } = parsed;
-
-  // Matching needs lean (plain-object) products: `colors` is a Mongoose Map,
-  // and Object.keys() on a hydrated document's Map field returns [] - which
-  // would silently make every colour fail to resolve.
-  const leanProducts = await Product.find({})
-    .select("article brand colors colorsStock itemSet")
-    .lean();
-
-  const matchInput = leanProducts.map((product) => ({
-    _id: product._id,
-    article: product.article,
-    brand: product.brand,
-    itemSet: product.itemSet,
-    colors: product.colors || {},
-  }));
-
-  const {
-    matched,
-    unmatchedArticles,
-    unresolvedColors,
-    blockedRows,
-    sweepable,
-    warnings: matchWarnings,
-  } = matchRows(rows, matchInput);
-
-  const leanById = new Map(leanProducts.map((p) => [String(p._id), p]));
-
-  const unparseableRows = parseWarnings.filter(
-    (warning) => warning.type === "unparseable-row"
-  );
-  const sweepDisabled = unparseableRows.length > 0;
-
-  const matchedByProduct = new Map();
-  for (const entry of matched) {
-    if (!matchedByProduct.has(entry.productId)) {
-      matchedByProduct.set(entry.productId, new Map());
-    }
-    matchedByProduct.get(entry.productId).set(entry.colorKey, entry);
-  }
-
-  // Only touch products this file actually has something to say about:
-  // either a matched row, or (when the sweep is enabled) membership in a
-  // fully-resolved article. Everything else is left completely alone.
-  const productIdsToTouch = new Set(matchedByProduct.keys());
-  if (!sweepDisabled) {
-    for (const productId of sweepable) productIdsToTouch.add(productId);
-  }
-
-  // No second (hydrated) query: everything the write needs - current
-  // colorsStock for the "before" snapshot, and the colours Map for ordering -
-  // is already on the lean documents fetched above for matching. bulkWrite
-  // below writes by _id directly, so full documents (with their `images`
-  // arrays) never need to come back over the wire at all.
-  const changes = [];
-  const bulkOps = [];
-  let sweptCount = 0;
-
-  for (const productId of productIdsToTouch) {
-    const leanProduct = leanById.get(productId);
-    if (!leanProduct) continue;
-
-    // Rebuilt in colours-Map order: the storefront reads availability
-    // positionally, so colorsStock must always line up with colors' keys.
-    const colorKeys = Object.keys(leanProduct.colors || {});
-    // A product with no colours is something this import has nothing to say
-    // about - skip it entirely rather than let an empty colorsStock force
-    // product-level inStock to false with no change record anywhere.
-    if (colorKeys.length === 0) continue;
-
-    const productMatches = matchedByProduct.get(productId) || new Map();
-    const doSweep = !sweepDisabled && sweepable.has(productId);
-
-    const newColorsStock = colorKeys.map((color) => {
-      const before = currentStock(leanProduct, color);
-
-      if (productMatches.has(color)) {
-        const entry = productMatches.get(color);
-        const sizes = mergeSizes(entry.sizes);
-        const qty = entry.qty;
-        const inStock = isSellableQty(qty);
-        changes.push({
-          productId,
-          article: entry.article,
-          color,
-          before,
-          after: { qty, inStock, sizes },
-          reason: "row",
-        });
-        // Assignment, not increment: re-applying the same file must land
-        // on the same numbers.
-        return { color, qty, inStock, sizes };
-      }
-
-      if (doSweep) {
-        sweptCount += 1;
-        changes.push({
-          productId,
-          article: leanProduct.article,
-          color,
-          before,
-          after: { qty: 0, inStock: false, sizes: [] },
-          reason: "sweep",
-        });
-        return { color, qty: 0, inStock: false, sizes: [] };
-      }
-
-      // Not mentioned and not swept: leave this colour exactly as it was.
-      return {
-        color,
-        qty: before.qty,
-        inStock: before.inStock,
-        sizes: before.sizes,
-      };
-    });
-
-    const newInStock = newColorsStock.some((c) => c.inStock);
-    bulkOps.push({
-      updateOne: {
-        filter: { _id: productId },
-        update: { $set: { colorsStock: newColorsStock, inStock: newInStock } },
-      },
-    });
-  }
-
-  const warnings = [...parseWarnings, ...matchWarnings].map((warning) =>
-    typeof warning === "string" ? warning : JSON.stringify(warning)
-  );
-  if (sweepDisabled) {
+  const warnings = plan.warnings.map((warning) => JSON.stringify(warning));
+  if (sweepSkipped) {
     // Surfaced to the admin so it's clear why nothing was swept, not just
     // that the swept count happens to be zero.
     warnings.unshift(
-      `Out-of-stock sweep skipped: ${unparseableRows.length} row(s) in this file could not be parsed, so no article's absent colours could be safely cleared.`
+      `Out-of-stock sweep skipped: ${counts.unparseableRows} row(s) in this file could not be parsed, so no article's absent colours could be safely cleared.`
     );
   }
-
-  const counts = {
-    rows: rows.length,
-    matched: matched.length,
-    unmatchedArticles: unmatchedArticles.length,
-    unresolvedColors: unresolvedColors.length,
-    blockedRows: blockedRows.length,
-    swept: sweptCount,
-  };
 
   // Persisted with the full computed plan *before* the write runs: a
   // timeout, an Atlas blip or one failing op partway through bulkWrite still
@@ -360,8 +239,13 @@ const applyStockImport = async (req, res) => {
   // can tell the catalog may be partly written.
   const run = await StockImportRun.create({
     fileName: req.file.originalname,
-    reportDate,
+    reportDate: parsed.reportDate,
     appliedBy: req.user.userId,
+    settings: {
+      ...settings,
+      // A list, because headings are file text and may not be valid field names.
+      headings: Object.entries(settings.headings).map(([heading, value]) => ({ heading, ...value })),
+    },
     counts,
     changes,
     warnings,
@@ -387,8 +271,14 @@ const applyStockImport = async (req, res) => {
     changes,
     blockedRows,
     warnings,
-    sweepSkipped: sweepDisabled,
+    sweepSkipped,
   });
 };
 
-module.exports = { previewStockImport, applyStockImport };
+module.exports = {
+  inspectStockImport,
+  saveProfiles,
+  saveChoices,
+  previewStockImport,
+  applyStockImport,
+};
