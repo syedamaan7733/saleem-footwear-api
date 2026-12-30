@@ -1,4 +1,6 @@
 const User = require("../models/User");
+const Order = require("../models/Order");
+const Cart = require("../models/Cart");
 const { StatusCodes } = require("http-status-codes");
 const CustomError = require("../errors");
 const { checkPermission } = require("../utils");
@@ -77,10 +79,53 @@ const resetUserPin = async (req, res) => {
   res.status(StatusCodes.OK).json({ msg: "PIN reset to temporary 966900." });
 };
 
+const deleteUser = async (req, res) => {
+  const { id } = req.params;
+
+  if (id === req.user.userId) {
+    throw new CustomError.BadRequestError(
+      "You cannot delete your own account."
+    );
+  }
+
+  const user = await User.findOne({ _id: id });
+  if (!user) {
+    throw new CustomError.NotFoundError(`No user exists with id: ${id}`);
+  }
+  if (user.role !== "user") {
+    throw new CustomError.BadRequestError(
+      "Only dealer accounts can be deleted."
+    );
+  }
+
+  // Stamp the dealer's identity onto their orders before the account goes, so
+  // the admin order screens keep showing who placed them.
+  await Order.updateMany(
+    { userId: user._id },
+    {
+      $set: {
+        customerSnapshot: {
+          name: user.name,
+          phone: user.phone,
+          shopName: user.shopName,
+          address: user.address,
+        },
+      },
+    }
+  );
+  await Cart.deleteOne({ userId: user._id });
+  await User.deleteOne({ _id: user._id });
+
+  res
+    .status(StatusCodes.OK)
+    .json({ msg: `Dealer ${user.name} deleted.`, id: String(user._id) });
+};
+
 module.exports = {
   getAllUsers,
   getSingleUser,
   getCurrentUser,
   updateCurrentUser,
   resetUserPin,
+  deleteUser,
 };

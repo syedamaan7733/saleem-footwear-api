@@ -6,6 +6,7 @@ const {
   getCurrentUser,
   updateCurrentUser,
   resetUserPin,
+  deleteUser,
 } = require("../controllers/userController");
 const {
   authenticateUser,
@@ -25,6 +26,9 @@ router
   .route("/:id/reset-pin")
   .patch(authenticateUser, authorizePermission("admin"), resetUserPin);
 
-router.route("/:id").get(authenticateUser, getSingleUser);
+router
+  .route("/:id")
+  .get(authenticateUser, getSingleUser)
+  .delete(authenticateUser, authorizePermission("admin"), deleteUser);
 
 module.exports = router;

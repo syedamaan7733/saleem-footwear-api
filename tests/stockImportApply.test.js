@@ -155,6 +155,74 @@ describe("POST /api/v1/stock-import/apply", () => {
     );
   });
 
+  it("writes a colour at or below one set's worth of pairs as out of stock", async () => {
+    // One set is 6 pairs, so a colour left holding 6 or fewer has no set to
+    // ship: apply must write inStock:false for it even though the file
+    // reported a non-zero quantity. 7 pairs - one over a full set - stays in
+    // stock, pinning the boundary at "more than 6", not "6 or more".
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "7777",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], RED: ["b.jpg"], TAN: ["c.jpg"] },
+    });
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [1, "7777 BLK                (6X10)", 1, "PR"],
+      [2, "7777 RED                (6X10)", 6, "PR"],
+      [3, "7777 TAN                (6X10)", 7, "PR"],
+    ]);
+    xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
+    const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+    await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", buffer, "closing-stock-low-qty.xlsx");
+
+    const after = await Product.findById(p._id);
+    const byColor = Object.fromEntries(
+      after.colorsStock.map((c) => [c.color, c])
+    );
+    expect(byColor.BLK).toMatchObject({ qty: 1, inStock: false });
+    expect(byColor.RED).toMatchObject({ qty: 6, inStock: false });
+    expect(byColor.TAN).toMatchObject({ qty: 7, inStock: true });
+    // TAN alone keeps the product itself sellable.
+    expect(after.inStock).toBe(true);
+  });
+
+  it("drops product-level inStock when every colour is at or below a set", async () => {
+    // The whole point of the rule: a product whose colours are all down to
+    // scraps must leave the shop, not sit there advertising sets nobody can
+    // be sent.
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "7778",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], RED: ["b.jpg"] },
+    });
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [1, "7778 BLK                (6X10)", 2, "PR"],
+      [2, "7778 RED                (6X10)", 5, "PR"],
+    ]);
+    xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
+    const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+    await adminAgent()
+      .post("/api/v1/stock-import/apply")
+      .attach("file", buffer, "closing-stock-all-low.xlsx");
+
+    const after = await Product.findById(p._id);
+    expect(after.colorsStock.every((c) => c.inStock === false)).toBe(true);
+    expect(after.inStock).toBe(false);
+  });
+
   it("derives product-level inStock as the OR of its colours", async () => {
     // A product with a single colour whose only matched row reports a zero
     // quantity ends that colour at inStock:false - and since it owns no

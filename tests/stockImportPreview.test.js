@@ -88,6 +88,55 @@ describe("POST /api/v1/stock-import/preview", () => {
     expect(res.status).toBe(400);
   });
 
+  it("previews a colour at or below one set's worth of pairs as out of stock", async () => {
+    // Customers buy in sets of 6 pairs, so 6 or fewer pairs left is nothing
+    // sellable: the preview an admin approves must say "out of stock" for
+    // those, not show them as a no-op that leaves the colour on the shop.
+    const p = await Product.create({
+      brand: "WalkaroO",
+      article: "7777",
+      price: 1,
+      itemSet: [{ size: "6x10", lengths: 6 }],
+      colors: { BLK: ["a.jpg"], RED: ["b.jpg"], TAN: ["c.jpg"] },
+    });
+    await Product.updateOne(
+      { _id: p._id },
+      {
+        $set: {
+          inStock: true,
+          colorsStock: [
+            { color: "BLK", qty: 40, inStock: true, sizes: [] },
+            { color: "RED", qty: 40, inStock: true, sizes: [] },
+            { color: "TAN", qty: 40, inStock: true, sizes: [] },
+          ],
+        },
+      }
+    );
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["S.No.", "Description", "Total Stock", "Unit"],
+      [1, "7777 BLK                (6X10)", 1, "PR"],
+      [2, "7777 RED                (6X10)", 6, "PR"],
+      [3, "7777 TAN                (6X10)", 7, "PR"],
+    ]);
+    xlsx.utils.book_append_sheet(workbook, sheet, "Sheet1");
+    const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+    const res = await adminAgent()
+      .post("/api/v1/stock-import/preview")
+      .attach("file", buffer, "closing-stock-low-qty.xlsx");
+
+    const byColor = Object.fromEntries(
+      res.body.changes.map((c) => [c.color, c.after])
+    );
+    expect(byColor.BLK).toMatchObject({ qty: 1, inStock: false });
+    expect(byColor.RED).toMatchObject({ qty: 6, inStock: false });
+    // Exactly one pair over a full set is still sellable - the boundary is
+    // "more than 6", not "6 or more".
+    expect(byColor.TAN).toMatchObject({ qty: 7, inStock: true });
+  });
+
   it("rejects a workbook that is not a closing-stock report", async () => {
     const wb = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(

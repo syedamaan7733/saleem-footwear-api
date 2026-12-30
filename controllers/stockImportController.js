@@ -4,10 +4,27 @@ const Product = require("../models/Product");
 const StockImportRun = require("../models/StockImportRun");
 const parseClosingStock = require("../utils/closingStock/parseClosingStock");
 const matchRows = require("../utils/closingStock/matchRows");
+const { PAIRS_PER_SET } = require("../utils/pricing");
+
+/**
+ * Whether a colour holding `qty` pairs counts as in stock.
+ *
+ * Customers buy in sets of PAIRS_PER_SET pairs, so a colour sitting at or
+ * below one set's worth has nothing left to sell once the next order takes
+ * it: the import marks it out of stock rather than advertising a set that
+ * can't be shipped.
+ */
+function isSellableQty(qty) {
+  return qty > PAIRS_PER_SET;
+}
 
 /**
  * Merges a matched entry's row-level size breakdown (one entry per source
  * row, so the same size can repeat) into one entry per size, summing qty.
+ *
+ * Per-size `inStock` stays a plain "are there any pairs of this size" flag -
+ * it describes the breakdown, not sellability. Whether the colour as a whole
+ * can be sold is isSellableQty() on its total, decided by the callers below.
  */
 function mergeSizes(sizes) {
   const bySize = new Map();
@@ -94,7 +111,7 @@ const previewStockImport = async (req, res) => {
       before: currentStock(product, entry.colorKey),
       after: {
         qty: entry.qty,
-        inStock: entry.qty > 0,
+        inStock: isSellableQty(entry.qty),
         sizes: mergeSizes(entry.sizes),
       },
     };
@@ -270,7 +287,7 @@ const applyStockImport = async (req, res) => {
         const entry = productMatches.get(color);
         const sizes = mergeSizes(entry.sizes);
         const qty = entry.qty;
-        const inStock = qty > 0;
+        const inStock = isSellableQty(qty);
         changes.push({
           productId,
           article: entry.article,

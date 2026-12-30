@@ -32,6 +32,18 @@ const orderSchema = new mongoose.Schema({
     ref: "User",
     required: true,
   },
+  // Written only when the dealer account is deleted, so admin order history
+  // still shows who placed the order once userId no longer resolves.
+  customerSnapshot: {
+    type: {
+      name: String,
+      phone: String,
+      shopName: String,
+      address: String,
+    },
+    default: undefined,
+    _id: false,
+  },
   items: [orderItemSchema],
   totalPrice: {
     type: Number,
