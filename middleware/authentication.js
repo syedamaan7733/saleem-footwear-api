@@ -1,5 +1,6 @@
 const CustomError = require("../errors");
 const { isTokenValid } = require("../utils");
+const User = require("../models/User");
 
 const authenticateUser = async (req, res, next) => {
   // console.log(req.body);
@@ -20,17 +21,27 @@ const authenticateUser = async (req, res, next) => {
       "Invalid Authentication: Check if you logged in."
     );
   }
+  let payload;
   try {
-    const { name, userId, role } = isTokenValid({ token });
-    req.user = { name, userId, role };
-    // console.log(req.user);
-
-    next();
+    payload = isTokenValid({ token });
   } catch (error) {
     console.log(error);
 
     throw new CustomError.UnauthenticatedError("Invalid Authentication...");
   }
+
+  // A valid signature is not enough: the account may have been deleted after
+  // the token was issued, and that session has to stop working right away.
+  const stillExists = await User.exists({ _id: payload.userId });
+  if (!stillExists) {
+    throw new CustomError.UnauthenticatedError(
+      "This account no longer exists."
+    );
+  }
+
+  const { name, userId, role } = payload;
+  req.user = { name, userId, role };
+  next();
 };
 
 const authorizePermission = (...roles) => {

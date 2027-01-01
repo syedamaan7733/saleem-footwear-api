@@ -92,6 +92,37 @@ describe("DELETE /users/:id", () => {
     expect(login.status).toBe(401);
   });
 
+  it("kills the deleted dealer's live session instead of letting it keep working", async () => {
+    const adminToken = await makeAdmin();
+    const dealer = await makeDealer();
+    // The dealer is already signed in on their phone when the admin deletes
+    // them, so this token was issued while the account was still valid.
+    const dealerToken = await loginDealer("9000000002");
+
+    expect(
+      (
+        await request(app)
+          .get("/api/v1/users/me")
+          .set("Authorization", `Bearer ${dealerToken}`)
+      ).status
+    ).toBe(200);
+
+    await request(app)
+      .delete(`/api/v1/users/${dealer._id}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+
+    const me = await request(app)
+      .get("/api/v1/users/me")
+      .set("Authorization", `Bearer ${dealerToken}`);
+    expect(me.status).toBe(401);
+
+    const addToCart = await request(app)
+      .post("/api/v1/cart/add-to-cart")
+      .set("Authorization", `Bearer ${dealerToken}`)
+      .send({ productId: "64b7f0c2f1a2b3c4d5e6f7a8", quantity: 1 });
+    expect(addToCart.status).toBe(401);
+  });
+
   it("a dealer cannot delete another dealer", async () => {
     await makeAdmin(); // consumes the first-admin slot
     const victim = await makeDealer("9000000003");
